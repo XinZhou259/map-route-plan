@@ -1,131 +1,152 @@
 # -*- coding: utf-8 -*-
 """
-自驾路线规划工具（地点搜索 + 地图底图用 Google，路线/距离矩阵用免费的 OSRM）
-运行方式：streamlit run app.py
+多天自驾行程路线图生成器（Streamlit 页面）
+运行方式：streamlit run app.py，或者双击 run_app.bat
 """
-from io import BytesIO
+import io
+import os
+import zipfile
 
 import streamlit as st
 
 import core
+import docx_parser
+import itinerary as itin
+import trip_maps
 
-st.set_page_config(page_title="自驾路线规划工具", layout="wide")
-st.title("自驾路线规划工具")
-st.caption("给出起点 / 终点 / 途经点，自动排出最优驾车顺序，并画出路线图。地点搜索和地图底图用 Google，路线规划用免费的 OSRM。")
+OUT_DIR = "output"
 
-MODE_LABELS = {
-    "固定起点和终点，只优化中间顺序": "fixed_both",
-    "固定起点，最后绕回起点（环线）": "loop",
-    "都不固定，自动选最优起终点": "free",
-}
+st.set_page_config(page_title="行程路线图生成器", layout="wide")
+st.title("行程路线图生成器")
+st.caption("上传行程文档（Word/txt），自动拆成每天的地点，一次生成整趟行程每天的驾车路线图。"
+           "地点搜索和地图底图用 Google，路线规划用免费的 OSRM。")
+
+st.session_state.setdefault("itinerary_text", "")
+st.session_state.setdefault("unparsed", [])
+st.session_state.setdefault("results", None)
+st.session_state.setdefault("loaded_file", "")
+
+# 页面下方的按钮不能直接改已经渲染过的输入框，改动先存进 pending_text，
+# 下一轮 run 在输入框创建之前写回去
+if "pending_text" in st.session_state:
+    st.session_state["itinerary_text"] = st.session_state.pop("pending_text")
 
 with st.sidebar:
     st.header("设置")
-    mode_label = st.radio("起终点模式", list(MODE_LABELS.keys()))
-    mode = MODE_LABELS[mode_label]
-
-    start_name = ""
-    end_name = ""
-    if mode in ("fixed_both", "loop"):
-        start_name = st.text_input("起点", placeholder="例如：Wyndham Kona, Hawaii")
-    if mode == "fixed_both":
-        end_name = st.text_input("终点", placeholder="例如：Kona International Airport, Hawaii")
-
     region_hint = st.text_input(
-        "地区提示（可选）", placeholder="例如：Hawaii",
-        help="会自动加在每个地点搜索词后面，帮助更准确地定位（同名地点较多时尤其有用）"
-    )
-
+        "地区提示", placeholder="例如：Hawaii",
+        help="会自动拼在每个地点后面参与搜索，避免同名地点被定位到别的城市/州。强烈建议填。")
     optimize = st.checkbox(
-        "自动优化中间点顺序", value=True,
-        help="不勾选的话，会按你填写的先后顺序原样画图，不重新排序——适合你已经规划好顺序，只想看实际路线的情况"
-    )
+        "自动优化每天中间点顺序", value=False,
+        help="默认按文档里的先后顺序画图。勾选后会固定当天首尾、重排中间点，按驾车时间最短优化。")
+    st.divider()
+    st.caption("需要在项目根目录的 .env 里配置 GOOGLE_MAPS_API_KEY。")
 
-waypoints_text = st.text_area(
-    "途经点（每行一个地点名字）", height=200,
-    placeholder="Hulihe'e Palace, Hawaii\nAnaehoomalu Bay, Hawaii\nPuako Petroglyph Archaeological Preserve, Hawaii"
-)
+uploaded = st.file_uploader("① 上传行程文档", type=["docx", "txt", "md"],
+                            help="没有文档也可以，直接在下面的框里手写")
 
-if st.button("生成路线图", type="primary"):
-    waypoint_names = [line.strip() for line in waypoints_text.splitlines() if line.strip()]
+if uploaded is not None:
+    file_id = f"{uploaded.name}:{uploaded.size}"
+    if file_id != st.session_state["loaded_file"]:
+        try:
+            parsed = docx_parser.parse_document(uploaded, filename=uploaded.name)
+            st.session_state["itinerary_text"] = itin.to_text(parsed)
+            st.session_state["unparsed"] = parsed.unparsed
+            st.session_state["loaded_file"] = file_id
+            st.session_state["results"] = None
+            st.success(f"已解析出 {len(parsed.days)} 天行程，请在下面核对/修改后再生成。")
+        except Exception as e:
+            st.error(f"文档解析失败：{type(e).__name__}: {e}")
 
-    if mode in ("fixed_both", "loop") and not start_name.strip():
-        st.error("请填写起点")
-        st.stop()
-    if mode == "fixed_both" and not end_name.strip():
-        st.error("请填写终点")
-        st.stop()
-    if not waypoint_names and mode != "free":
-        st.error("请至少填一个途经点")
-        st.stop()
-    if mode == "free" and len(waypoint_names) < 2:
-        st.error("「都不固定」模式下，请至少填 2 个地点")
-        st.stop()
+st.subheader("② 核对行程")
+st.caption("`# ` 开头的行是当天的标题，其余每行一个地点，顺序就是画图顺序。解析不准的地方直接在这里改。")
+itinerary_text = st.text_area(
+    "行程内容", key="itinerary_text", height=380, label_visibility="collapsed",
+    placeholder="# Day 1 抵达\nKona International Airport\nWyndham Kona\n\n# Day 2 科纳镇\nHulihe'e Palace\nMokuaikaua Church")
 
-    def with_hint(name):
-        return f"{name}, {region_hint}" if region_hint.strip() else name
+# 行程文档一般不会重复写"从酒店出发、回酒店"，这里一键补上；补完直接写回上面的框，
+# 抵达/离开那天（机场进出）如果补得不对，用户能当场看见并改掉
+helper_cols = st.columns([2, 2, 1])
+fill_start = helper_cols[0].text_input("每天起点（可选）", placeholder="例如：Wyndham Kona")
+fill_end = helper_cols[1].text_input("每天终点（可选）", placeholder="例如：Wyndham Kona")
+helper_cols[2].write("")
+if helper_cols[2].button("补到每天首尾", disabled=not (fill_start or fill_end)):
+    filled = itin.apply_defaults(itin.from_text(itinerary_text), start=fill_start, end=fill_end)
+    st.session_state["pending_text"] = itin.to_text(filled)
+    st.rerun()
 
-    all_names = []
-    if mode in ("fixed_both", "loop"):
-        all_names.append(with_hint(start_name.strip()))
-    all_names.extend(with_hint(n) for n in waypoint_names)
-    if mode == "fixed_both":
-        all_names.append(with_hint(end_name.strip()))
+if st.session_state["unparsed"]:
+    with st.expander(f"文档里没识别成地点的内容（{len(st.session_state['unparsed'])} 行），需要的话自己补进上面"):
+        st.text("\n".join(st.session_state["unparsed"]))
+
+parsed_itinerary = itin.from_text(itinerary_text)
+if parsed_itinerary.days:
+    st.caption("将生成：" + "、".join(f"{d.label}（{len(d.stops)} 个地点）" for d in parsed_itinerary.days))
+
+if st.button("③ 生成全部路线图", type="primary", disabled=not parsed_itinerary.days):
+    final = itin.apply_defaults(parsed_itinerary, region_hint=region_hint)
+    progress = st.progress(0.0, text="准备中...")
+
+    def on_progress(done, total, label):
+        progress.progress((done - 1) / total, text=f"正在生成 {label}（{done}/{total}）...")
 
     try:
-        progress = st.progress(0.0, text="正在查询地点坐标...")
-
-        def on_geocode_progress(done, total, name):
-            progress.progress(done / total, text=f"正在查询地点坐标... ({done}/{total}) {name}")
-
-        places = core.geocode_all(all_names, progress_cb=on_geocode_progress)
-        progress.empty()
+        results = trip_maps.generate_day_maps(final, OUT_DIR, optimize=optimize,
+                                              progress_cb=on_progress)
     except core.RouteError as e:
         progress.empty()
-        st.error(f"地点搜索失败：{e}\n\n试试在「地区提示」里填上州名/城市名帮助定位，或者检查一下地名拼写。")
+        st.error(f"生成失败：{e}")
         st.stop()
+    progress.empty()
+    st.session_state["results"] = results
 
-    coords = [(p["lat"], p["lon"]) for p in places]
-    n = len(coords)
-    start_idx = 0 if mode in ("fixed_both", "loop") else None
-    end_idx = n - 1 if mode == "fixed_both" else None
+results = st.session_state["results"]
+if results:
+    st.subheader("④ 结果")
+    summary = trip_maps.summarize(results)
+    c1, c2, c3 = st.columns(3)
+    c1.metric("成功天数", f"{summary['ok']} / {summary['days']}")
+    c2.metric("总驾车距离", core.format_distance(summary["total_distance_m"]))
+    c3.metric("总驾车时长", core.format_duration(summary["total_duration_s"]))
 
-    if optimize:
-        with st.spinner("正在计算最优顺序..."):
-            durations, _ = core.build_duration_matrix(coords)
-            order, _ = core.solve_order(durations, n, mode=mode, start_idx=start_idx, end_idx=end_idx)
-    else:
-        order = list(range(n))
-        if mode == "loop":
-            order.append(0)
+    ok_results = [r for r in results if r.ok]
+    if ok_results:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+            for r in ok_results:
+                zf.write(r.image_path, os.path.basename(r.image_path))
+        st.download_button("打包下载全部图片 (ZIP)", buffer.getvalue(),
+                           file_name="trip_maps.zip", mime="application/zip")
 
-    ordered_coords = [coords[i] for i in order]
+    tabs = st.tabs(["总览"] + [f"Day {r.index}" for r in results])
 
-    with st.spinner("正在获取实际驾车路线..."):
-        try:
-            route_points, dist_m, dur_s = core.get_route_geometry(ordered_coords)
-        except core.RouteError as e:
-            st.error(f"路线查询失败：{e}")
-            st.stop()
+    with tabs[0]:
+        cols = st.columns(2)
+        for i, r in enumerate(results):
+            with cols[i % 2]:
+                st.markdown(f"**{r.label}**")
+                if r.ok:
+                    st.image(r.image_path)
+                    st.caption(f"{core.format_distance(r.distance_m)} · "
+                               f"{core.format_duration(r.duration_s)}")
+                else:
+                    st.warning(r.error)
 
-    stops = []
-    for rank, idx in enumerate(order, start=1):
-        stops.append({
-            "lat": coords[idx][0], "lon": coords[idx][1],
-            "name": places[idx]["name"].split(",")[0], "order": rank,
-        })
-
-    out_path = "output/latest_route.png"
-    core.render_map(stops, route_points, out_path)
-
-    col1, col2 = st.columns([3, 1])
-    with col1:
-        st.image(out_path)
-    with col2:
-        st.metric("总距离", core.format_distance(dist_m))
-        st.metric("总时长", core.format_duration(dur_s))
-        st.write("**访问顺序：**")
-        for s in stops:
-            st.write(f"{s['order']}. {s['name']}")
-        with open(out_path, "rb") as f:
-            st.download_button("下载地图图片 (PNG)", f, file_name="route_map.png", mime="image/png")
+    for tab, r in zip(tabs[1:], results):
+        with tab:
+            st.markdown(f"**{r.label}**")
+            if not r.ok:
+                st.error(r.error)
+                continue
+            left, right = st.columns([3, 1])
+            with left:
+                st.image(r.image_path)
+            with right:
+                st.metric("距离", core.format_distance(r.distance_m))
+                st.metric("时长", core.format_duration(r.duration_s))
+                st.write("**访问顺序：**")
+                for s in r.stops:
+                    st.write(f"{s['order']}. {s['name']}")
+                with open(r.image_path, "rb") as f:
+                    st.download_button("下载这张图 (PNG)", f, file_name=f"day{r.index}.png",
+                                       mime="image/png", key=f"dl{r.index}")

@@ -1,0 +1,120 @@
+# -*- coding: utf-8 -*-
+import os
+
+import pytest
+
+import docx_parser
+
+SAMPLE_DIR = os.path.join(os.path.dirname(__file__), "..", "samples")
+
+
+@pytest.mark.parametrize("line", [
+    "Day 1 (7/27 周一) 抵达大岛",
+    "DAY 2",
+    "day3 科纳镇",
+    "Day: 4",
+    "D5. 火山公园",
+    "第3天 希洛",
+    "第三天",
+])
+def test_识别天标题(line):
+    assert docx_parser._is_day_heading(line)
+
+
+@pytest.mark.parametrize("line", [
+    "Hilo Farmers Market",
+    "住宿：Wyndham Kona",
+    "3D 影院",
+    "",
+])
+def test_不误判成天标题(line):
+    assert not docx_parser._is_day_heading(line)
+
+
+@pytest.mark.parametrize("line,expected", [
+    ("- 09:30 Hulihe'e Palace", ["Hulihe'e Palace"]),
+    ("1. Hilo Farmers Market", ["Hilo Farmers Market"]),
+    ("• 14:30-16:00 Rainbow Falls", ["Rainbow Falls"]),
+    ("上午 Puna Chocolate Company", ["Puna Chocolate Company"]),
+    ("下午：Puuhonua o Honaunau", ["Puuhonua o Honaunau"]),
+    ("地点：Waimea", ["Waimea"]),
+])
+def test_剥掉序号时间时段前缀(line, expected):
+    assert docx_parser.extract_places(line) == expected
+
+
+def test_箭头和顿号分隔的一行多个地点():
+    line = "Anaehoomalu Bay → Puako Petroglyph Preserve、Hapuna Beach"
+    assert docx_parser.extract_places(line) == [
+        "Anaehoomalu Bay", "Puako Petroglyph Preserve", "Hapuna Beach"]
+
+
+def test_中英混排只取英文专名():
+    assert docx_parser.extract_places("落地 Kona International Airport，取车") == [
+        "Kona International Airport"]
+    assert docx_parser.extract_places("KTA Super Stores Kailua-Kona 采购") == [
+        "KTA Super Stores Kailua-Kona"]
+
+
+def test_英文地名里的逗号地址不被拆开():
+    assert docx_parser.extract_places("去 Hilo Farmers Market, Hawaii 逛逛") == [
+        "Hilo Farmers Market, Hawaii"]
+
+
+def test_去掉括号备注():
+    assert docx_parser.extract_places("Hulihe'e Palace（宫殿博物馆，门票另付）") == ["Hulihe'e Palace"]
+
+
+def test_纯中文短地名保留():
+    assert docx_parser.extract_places("- 阳明山国家公园") == ["阳明山国家公园"]
+
+
+@pytest.mark.parametrize("line", [
+    "备注：来回车程较长，早点出发",
+    "Tips: bring sunscreen and water",
+    "提示：岛上加油站少",
+    "2026",
+    "岛上加油站比较少，建议每次经过大镇子的时候都顺手把油加满再继续往前开。",
+])
+def test_说明性文字不当成地点(line):
+    assert docx_parser.extract_places(line) == []
+
+
+def test_解析纯文本行():
+    lines = [
+        "夏威夷大岛行程",
+        "住宿：Wyndham Kona",
+        "Day 1 抵达",
+        "- Kona International Airport",
+        "- Wyndham Kona",
+        "Day 2 出海",
+        "备注：注意防晒",
+        "- Kealakekua Bay",
+    ]
+    result = docx_parser.parse_lines(lines)
+    assert result.title == "夏威夷大岛行程"
+    assert [d.label for d in result.days] == ["Day 1 抵达", "Day 2 出海"]
+    assert result.days[0].stops == ["Kona International Airport", "Wyndham Kona"]
+    assert result.days[1].stops == ["Kealakekua Bay"]
+    # 没识别成地点的内容不丢，留给页面展示
+    assert any("Wyndham Kona" in u for u in result.unparsed)
+    assert any("防晒" in u for u in result.unparsed)
+
+
+def test_没有天标题时不产出任何一天():
+    assert docx_parser.parse_lines(["随便写点什么", "Kona"]).days == []
+
+
+def test_解析示例docx():
+    path = os.path.join(SAMPLE_DIR, "big_island_7days.docx")
+    result = docx_parser.parse_document(path)
+    assert len(result.days) == 7
+    assert result.days[0].stops == ["Kona International Airport", "Wyndham Kona"]
+    assert result.days[5].stops[-1] == "Punaluu Bay"
+    assert all(day.stops for day in result.days)
+
+
+def test_解析示例txt():
+    path = os.path.join(SAMPLE_DIR, "big_island_7days.txt")
+    result = docx_parser.parse_document(path)
+    assert len(result.days) == 7

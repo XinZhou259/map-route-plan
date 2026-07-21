@@ -1,0 +1,61 @@
+# -*- coding: utf-8 -*-
+"""core 里纯计算部分的测试（不联网、不调用任何外部接口）"""
+import core
+
+
+def test_编码折线():
+    # Google Encoded Polyline 官方示例
+    points = [(38.5, -120.2), (40.7, -120.95), (43.252, -126.453)]
+    assert core._encode_polyline(points) == "_p~iF~ps|U_ulLnnqC_mqNvxq`@"
+
+
+def test_折线简化去掉共线的点():
+    points = [(0, 0), (0, 1), (0, 2), (1, 3), (0, 4)]
+    simplified = core._rdp_simplify(points, epsilon=0.5)
+    assert simplified[0] == (0, 0) and simplified[-1] == (0, 4)
+    assert (0, 1) not in simplified   # 近似共线，被去掉
+    assert (1, 3) in simplified       # 拐点，保留
+
+
+def test_挨得近的点归为一簇():
+    points = [(0, 0), (5, 5), (200, 200)]
+    clusters = core._cluster_by_pixel_distance(points, radius=20)
+    assert sorted(len(c) for c in clusters) == [1, 2]
+
+
+def test_固定首尾时只重排中间点():
+    # 0 -> 2 -> 1 -> 3 比按原顺序更短
+    matrix = [
+        [0, 10, 1, 10],
+        [10, 0, 1, 1],
+        [1, 1, 0, 10],
+        [10, 1, 10, 0],
+    ]
+    order, cost = core.solve_order(matrix, 4, mode="fixed_both", start_idx=0, end_idx=3)
+    assert order[0] == 0 and order[-1] == 3
+    assert order == [0, 2, 1, 3]
+    assert cost == 3
+
+
+def test_环线回到起点():
+    matrix = [
+        [0, 1, 2],
+        [1, 0, 1],
+        [2, 1, 0],
+    ]
+    order, _ = core.solve_order(matrix, 3, mode="loop", start_idx=0)
+    assert order[0] == 0 and order[-1] == 0
+    assert len(order) == 4
+
+
+def test_地点较多时走近似解():
+    n = core.EXACT_SOLVE_LIMIT + 2
+    matrix = [[abs(i - j) for j in range(n)] for i in range(n)]
+    order, _ = core.solve_order(matrix, n, mode="fixed_both", start_idx=0, end_idx=n - 1)
+    assert order == list(range(n))
+
+
+def test_格式化时长和距离():
+    assert core.format_duration(90) == "2分钟"
+    assert core.format_duration(3900) == "1小时5分钟"
+    assert core.format_distance(12340) == "12.3 公里"
