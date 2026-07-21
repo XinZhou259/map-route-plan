@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """
-自驾路线规划工具（免费开源方案：OpenStreetMap + OSRM）
+自驾路线规划工具（地点搜索 + 地图底图用 Google，路线/距离矩阵用免费的 OSRM）
 运行方式：streamlit run app.py
 """
 from io import BytesIO
@@ -11,7 +11,7 @@ import core
 
 st.set_page_config(page_title="自驾路线规划工具", layout="wide")
 st.title("自驾路线规划工具")
-st.caption("给出起点 / 终点 / 途经点，自动排出最优驾车顺序，并画出路线图。数据来自 OpenStreetMap + OSRM 免费开源服务。")
+st.caption("给出起点 / 终点 / 途经点，自动排出最优驾车顺序，并画出路线图。地点搜索和地图底图用 Google，路线规划用免费的 OSRM。")
 
 MODE_LABELS = {
     "固定起点和终点，只优化中间顺序": "fixed_both",
@@ -33,7 +33,7 @@ with st.sidebar:
 
     region_hint = st.text_input(
         "地区提示（可选）", placeholder="例如：Hawaii",
-        help="会自动加在每个地点搜索词后面，帮助免费地图引擎更准确地定位（它没有 Google 地图那么智能）"
+        help="会自动加在每个地点搜索词后面，帮助更准确地定位（同名地点较多时尤其有用）"
     )
 
     optimize = st.checkbox(
@@ -82,7 +82,7 @@ if st.button("生成路线图", type="primary"):
         progress.empty()
     except core.RouteError as e:
         progress.empty()
-        st.error(f"地点搜索失败：{e}\n\n试试换成更常见/更简短的名字，或者去掉品牌前缀（如 'Club'、连锁店名等），也可以在「地区提示」里填上州名/城市名帮助定位。")
+        st.error(f"地点搜索失败：{e}\n\n试试在「地区提示」里填上州名/城市名帮助定位，或者检查一下地名拼写。")
         st.stop()
 
     coords = [(p["lat"], p["lon"]) for p in places]

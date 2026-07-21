@@ -1,23 +1,31 @@
 # -*- coding: utf-8 -*-
 """
-免费开源方案的自驾路线规划核心逻辑：
-- Nominatim（OpenStreetMap）负责地点搜索 / 地理编码
-- OSRM 公共服务负责距离矩阵计算 + 实际驾车路线
+自驾路线规划核心逻辑：
+- Google Places API (New) 负责地点搜索 / 地理编码
+- OSRM 公共免费服务负责距离矩阵计算 + 实际驾车路线（这部分不追求实时路况，免费的够用）
 - 顺序优化用暴力全排列（地点数较少时最优），过多时退化为最近邻近似
-- 用 staticmap + Pillow 把结果画成一张可保存/打印的 PNG 地图
+- Google Static Maps API 出底图，配合 Pillow 在图上画路线、编号、地点名称
 """
 import itertools
+import math
+import os
 import time
+from io import BytesIO
 
 import requests
-from PIL import ImageDraw, ImageFont
+from dotenv import load_dotenv
+from PIL import Image, ImageDraw, ImageFont
 from staticmap import StaticMap, Line, CircleMarker
 from staticmap.staticmap import _lon_to_x, _lat_to_y
 
-NOMINATIM_URL = "https://nominatim.openstreetmap.org/search"
+load_dotenv()
+
+GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY", "")
+
+PLACES_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
+STATIC_MAP_URL = "https://maps.googleapis.com/maps/api/staticmap"
 OSRM_TABLE_URL = "https://router.project-osrm.org/table/v1/driving/{}"
 OSRM_ROUTE_URL = "https://router.project-osrm.org/route/v1/driving/{}"
-USER_AGENT = "personal-trip-route-mapper/1.0 (+xin.zhou259@gmail.com)"
 
 EXACT_SOLVE_LIMIT = 9  # 9! = 362880，暴力搜索仍然很快；超过这个数量改用最近邻近似
 
@@ -26,48 +34,45 @@ class RouteError(Exception):
     pass
 
 
-def _nominatim_search(query, viewbox):
-    params = {"q": query, "format": "json", "limit": 1}
-    if viewbox:
-        params["viewbox"] = ",".join(str(v) for v in viewbox)
-        params["bounded"] = 1
-    resp = requests.get(NOMINATIM_URL, params=params,
-                         headers={"User-Agent": USER_AGENT}, timeout=15)
-    resp.raise_for_status()
-    return resp.json()
-
-
-def _query_variants(query):
-    """Nominatim 对超长/带修饰词的地名很不敏感，生成几个逐步简化的候选查询"""
-    variants = [query]
-    parts = [p.strip() for p in query.split(",")]
-    for i in range(len(parts) - 1, 0, -1):
-        variants.append(", ".join(parts[:i]))
-    first = parts[0]
-    for prefix in ("Club ", "The ", "Hotel "):
-        if first.startswith(prefix):
-            variants.append(first[len(prefix):])
-    return list(dict.fromkeys(variants))  # 去重且保持顺序
+def _require_api_key():
+    if not GOOGLE_MAPS_API_KEY:
+        raise RouteError("没有找到 GOOGLE_MAPS_API_KEY，请检查项目根目录下的 .env 文件")
 
 
 def geocode(query, viewbox=None):
     """viewbox: (min_lon, min_lat, max_lon, max_lat)，用来把搜索结果限定在某个区域内"""
-    last_query = query
-    for candidate in _query_variants(query):
-        last_query = candidate
-        data = _nominatim_search(candidate, viewbox)
-        if data:
-            d = data[0]
-            return float(d["lat"]), float(d["lon"]), d.get("display_name", candidate)
-        time.sleep(1.1)  # 每次重试之间也要遵守 1 请求/秒的限制
-    raise RouteError(f"找不到地点：{query}（最后尝试的搜索词：{last_query}）")
+    _require_api_key()
+    body = {"textQuery": query}
+    if viewbox:
+        min_lon, min_lat, max_lon, max_lat = viewbox
+        body["locationBias"] = {
+            "rectangle": {
+                "low": {"latitude": min_lat, "longitude": min_lon},
+                "high": {"latitude": max_lat, "longitude": max_lon},
+            }
+        }
+    headers = {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
+        "X-Goog-FieldMask": "places.displayName,places.location,places.formattedAddress",
+    }
+    resp = requests.post(PLACES_SEARCH_URL, json=body, headers=headers, timeout=15)
+    resp.raise_for_status()
+    data = resp.json()
+    places = data.get("places") or []
+    if not places:
+        raise RouteError(f"找不到地点：{query}")
+    p = places[0]
+    loc = p["location"]
+    display = p.get("formattedAddress") or p.get("displayName", {}).get("text", query)
+    return loc["latitude"], loc["longitude"], display
 
 
-def geocode_all(names, viewbox=None, delay=1.1, progress_cb=None):
-    """依次查询每个地名，遵守 Nominatim 每秒最多 1 次请求的使用政策"""
+def geocode_all(names, viewbox=None, delay=0.0, progress_cb=None):
+    """依次查询每个地名。Google Places 没有 Nominatim 那种 1 请求/秒的限制，delay 默认关闭"""
     results = []
     for i, name in enumerate(names):
-        if i > 0:
+        if delay and i > 0:
             time.sleep(delay)
         lat, lon, display = geocode(name, viewbox=viewbox)
         results.append({"name": name, "lat": lat, "lon": lon, "display_name": display})
@@ -227,27 +232,139 @@ def _cluster_by_pixel_distance(points, radius):
     return list(clusters.values())
 
 
+def _encode_value(value):
+    """Google 折线编码算法里单个数值的编码"""
+    value = value << 1
+    if value < 0:
+        value = ~value
+    chunks = []
+    while value >= 0x20:
+        chunks.append(chr((0x20 | (value & 0x1f)) + 63))
+        value >>= 5
+    chunks.append(chr(value + 63))
+    return "".join(chunks)
+
+
+def _encode_polyline(points, precision=1e5):
+    """标准 Google Encoded Polyline 算法。points: [(lat, lon), ...]"""
+    result = []
+    prev_lat, prev_lon = 0, 0
+    for lat, lon in points:
+        lat_i = round(lat * precision)
+        lon_i = round(lon * precision)
+        result.append(_encode_value(lat_i - prev_lat))
+        result.append(_encode_value(lon_i - prev_lon))
+        prev_lat, prev_lon = lat_i, lon_i
+    return "".join(result)
+
+
+def _point_line_distance(p, a, b):
+    """p 到线段 a-b 的（近似平面）距离，供 Douglas-Peucker 简化用，坐标精度下够用"""
+    (x1, y1), (x2, y2) = a, b
+    x0, y0 = p
+    if (x1, y1) == (x2, y2):
+        return ((x0 - x1) ** 2 + (y0 - y1) ** 2) ** 0.5
+    num = abs((y2 - y1) * x0 - (x2 - x1) * y0 + x2 * y1 - y2 * x1)
+    den = ((y2 - y1) ** 2 + (x2 - x1) ** 2) ** 0.5
+    return num / den
+
+
+def _rdp_simplify(points, epsilon):
+    """Douglas-Peucker 折线简化，去掉视觉上冗余（近似共线）的点，保留转弯形状。
+    用显式栈实现，避免路线点数很多时递归深度爆栈。"""
+    if len(points) < 3:
+        return points
+    keep = [True] * len(points)
+    stack = [(0, len(points) - 1)]
+    while stack:
+        start, end = stack.pop()
+        if end <= start + 1:
+            continue
+        a, b = points[start], points[end]
+        max_dist, index = -1.0, None
+        for i in range(start + 1, end):
+            if not keep[i]:
+                continue
+            d = _point_line_distance(points[i], a, b)
+            if d > max_dist:
+                max_dist, index = d, i
+        if max_dist > epsilon:
+            stack.append((start, index))
+            stack.append((index, end))
+        else:
+            for i in range(start + 1, end):
+                keep[i] = False
+    return [p for p, k in zip(points, keep) if k]
+
+
+MAX_PATH_ENCODED_LEN = 12000  # 给 URL 总长（Google 上限 16384）留出足够余量
+
+
+def _simplify_route_for_path(route_points):
+    """按需简化路线点，确保编码后的 path 参数不会把整个请求 URL 撑爆"""
+    points = route_points
+    encoded = _encode_polyline(points)
+    epsilon = 0.00002  # 约 2 米，先从很轻的简化开始，尽量保留原始形状
+    while len(encoded) > MAX_PATH_ENCODED_LEN and epsilon < 0.01:
+        points = _rdp_simplify(points, epsilon)
+        encoded = _encode_polyline(points)
+        epsilon *= 2
+    return encoded
+
+
+def _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat_center, route_points):
+    params = {
+        "center": f"{lat_center},{lon_center}",
+        "zoom": zoom,
+        "size": f"{css_width}x{css_height}",
+        "scale": scale,
+        "maptype": "roadmap",
+        "language": "en",
+        "key": GOOGLE_MAPS_API_KEY,
+    }
+    if route_points:
+        params["path"] = f"color:0x1a73e8ff|weight:5|enc:{_simplify_route_for_path(route_points)}"
+
+    resp = requests.get(STATIC_MAP_URL, params=params, timeout=30)
+    resp.raise_for_status()
+    return Image.open(BytesIO(resp.content)).convert("RGB")
+
+
 def render_map(stops, route_points, out_path, width=1200, height=900, title=None):
     """
     stops: [{"lat":, "lon":, "name":, "order": 1..n}, ...]（已按顺序排好）
     route_points: OSRM 返回的 polyline，用于画实际驾车路线
+
+    底图用 Google Static Maps API；缩放级别/中心点自己算好后再请求，这样才能
+    精确算出每个地点在图上的像素坐标，用来画自定义的编号圆圈和地点名称。
     """
-    import math
+    _require_api_key()
 
-    m = StaticMap(width, height, padding_x=60, padding_y=60,
-                  url_template="https://a.tile.openstreetmap.org/{z}/{x}/{y}.png")
+    # Google Static Maps 免费档 size 参数上限是 640x640，用 scale=2 出图（视觉上
+    # 相当于渲染分辨率翻倍），css_width/height 是"请求参数里的尺寸"，乘 scale 后
+    # 才是最终图片的实际像素尺寸。
+    scale = 2
+    css_width, css_height = width // scale, height // scale
+    if css_width > 640 or css_height > 640:
+        raise RouteError(f"width/height 太大，Google Static Maps 最多支持 {640 * scale}x{640 * scale}")
 
+    # 用 staticmap 库纯计算出合适的 zoom/中心点（不会真的去下载 OSM 瓦片），
+    # 复用它现成的"根据点位+线路算最佳缩放级别"逻辑
+    calc = StaticMap(css_width, css_height, padding_x=60, padding_y=60)
     if route_points:
-        line_coords = [(lon, lat) for lat, lon in route_points]
-        m.add_line(Line(line_coords, "#1a73e8", 5))
-
-    n = len(stops)
-    # 加极小的标记点（1px，几乎看不见）让 StaticMap 把这些坐标也纳入取景范围计算，
-    # 实际可见的圆圈和数字我们自己在下面画，方便精确控制重叠时的错位。
+        calc.add_line(Line([(lon, lat) for lat, lon in route_points], "#1a73e8", 5))
     for s in stops:
-        m.add_marker(CircleMarker((s["lon"], s["lat"]), "#999999", 1))
+        calc.add_marker(CircleMarker((s["lon"], s["lat"]), "#000000", 1))
 
-    image = m.render()
+    zoom = calc._calculate_zoom()
+    extent = calc.determine_extent(zoom=zoom)
+    lon_center = (extent[0] + extent[2]) / 2
+    lat_center = (extent[1] + extent[3]) / 2
+    calc.zoom = zoom
+    calc.x_center = _lon_to_x(lon_center, zoom)
+    calc.y_center = _lat_to_y(lat_center, zoom)
+
+    image = _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat_center, route_points)
     draw = ImageDraw.Draw(image)
 
     try:
@@ -259,13 +376,16 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
         label_font = num_font
         name_font = num_font
 
-    marker_d = 32  # 圆圈直径，与之前保持一致
+    marker_d = 32  # 圆圈直径
     marker_r = marker_d / 2
 
-    true_px = [
-        (m._x_to_px(_lon_to_x(s["lon"], m.zoom)), m._y_to_px(_lat_to_y(s["lat"], m.zoom)))
-        for s in stops
-    ]
+    def to_px(lon, lat):
+        # calc._x_to_px/_y_to_px 是按 css_width/css_height 算的，乘 scale 换算到最终图片像素
+        return (calc._x_to_px(_lon_to_x(lon, zoom)) * scale,
+                calc._y_to_px(_lat_to_y(lat, zoom)) * scale)
+
+    n = len(stops)
+    true_px = [to_px(s["lon"], s["lat"]) for s in stops]
 
     # 把挨得很近（含完全重合，比如环线起点=终点）的点分组，组内沿一个小圆环错开摆放
     clusters = _cluster_by_pixel_distance(true_px, radius=marker_d + 6)
@@ -334,8 +454,7 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
     # 图片底部加编号对照表（图上圆圈只放数字，具体地名列在这里，方便打印后对照）
     legend_lines = [f"{s['order']}. {s['name']}" for s in stops]
     legend_h = 30 + 26 * len(legend_lines)
-    from PIL import Image as PILImage
-    final = PILImage.new("RGB", (width, height + legend_h), "white")
+    final = Image.new("RGB", (width, height + legend_h), "white")
     final.paste(image, (0, 0))
     ldraw = ImageDraw.Draw(final)
     y = height + 15
