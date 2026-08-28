@@ -9,6 +9,7 @@
 import itertools
 import math
 import os
+import re
 import time
 from io import BytesIO
 
@@ -21,6 +22,11 @@ from staticmap.staticmap import _lon_to_x, _lat_to_y
 load_dotenv()
 
 GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY", "")
+
+# The workspace has proxy environment variables set, but they point at a dead local proxy.
+# Ignore inherited proxy settings for Google/OSRM calls so the app can connect directly.
+HTTP = requests.Session()
+HTTP.trust_env = False
 
 PLACES_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 STATIC_MAP_URL = "https://maps.googleapis.com/maps/api/staticmap"
@@ -39,33 +45,83 @@ def _require_api_key():
         raise RouteError("没有找到 GOOGLE_MAPS_API_KEY，请检查项目根目录下的 .env 文件")
 
 
+def _request_error(service, exc):
+    response = getattr(exc, "response", None)
+    if response is not None:
+        body = (response.text or "").strip().replace("\n", " ")
+        if len(body) > 300:
+            body = body[:300] + "..."
+        detail = f"HTTP {response.status_code}"
+        if body:
+            detail = f"{detail}: {body}"
+        return RouteError(f"{service} 请求失败：{detail}")
+    return RouteError(
+        f"{service} 请求失败：{exc}. 当前环境可能设置了不可用的代理；"
+        "已尝试直接连接 Google/OSRM。"
+    )
+
+
 def geocode(query, viewbox=None):
     """viewbox: (min_lon, min_lat, max_lon, max_lat)，用来把搜索结果限定在某个区域内"""
     _require_api_key()
-    body = {"textQuery": query}
-    if viewbox:
-        min_lon, min_lat, max_lon, max_lat = viewbox
-        body["locationBias"] = {
-            "rectangle": {
-                "low": {"latitude": min_lat, "longitude": min_lon},
-                "high": {"latitude": max_lat, "longitude": max_lon},
-            }
-        }
     headers = {
         "Content-Type": "application/json",
         "X-Goog-Api-Key": GOOGLE_MAPS_API_KEY,
         "X-Goog-FieldMask": "places.displayName,places.location,places.formattedAddress",
     }
-    resp = requests.post(PLACES_SEARCH_URL, json=body, headers=headers, timeout=15)
-    resp.raise_for_status()
-    data = resp.json()
-    places = data.get("places") or []
-    if not places:
-        raise RouteError(f"找不到地点：{query}")
-    p = places[0]
-    loc = p["location"]
-    display = p.get("formattedAddress") or p.get("displayName", {}).get("text", query)
-    return loc["latitude"], loc["longitude"], display
+    tried = []
+    for candidate in _query_variants(query):
+        body = {"textQuery": candidate}
+        if viewbox:
+            min_lon, min_lat, max_lon, max_lat = viewbox
+            body["locationBias"] = {
+                "rectangle": {
+                    "low": {"latitude": min_lat, "longitude": min_lon},
+                    "high": {"latitude": max_lat, "longitude": max_lon},
+                }
+            }
+        try:
+            resp = HTTP.post(PLACES_SEARCH_URL, json=body, headers=headers, timeout=15)
+            resp.raise_for_status()
+        except requests.RequestException as e:
+            raise _request_error("Google Maps Search", e) from e
+        data = resp.json()
+        places = data.get("places") or []
+        if places:
+            p = places[0]
+            loc = p["location"]
+            display = p.get("formattedAddress") or p.get("displayName", {}).get("text", candidate)
+            return loc["latitude"], loc["longitude"], display
+        tried.append(candidate)
+
+    tried_text = "；".join(tried)
+    raise RouteError(f"找不到地点：{query}（已尝试：{tried_text}）")
+
+
+def _query_variants(query):
+    raw = (query or "").strip()
+    if not raw:
+        return [raw]
+
+    variants = [raw]
+    if "," in raw:
+        variants.append(raw.split(",", 1)[0].strip())
+    if "，" in raw:
+        variants.append(raw.split("，", 1)[0].strip())
+
+    # 去掉括号里的补充说明，保留更像地点名的主干
+    stripped = re.sub(r"[\(\（][^\(\)（）]*[\)\）]", " ", raw).strip()
+    if stripped and stripped != raw:
+        variants.append(stripped)
+
+    seen = set()
+    out = []
+    for item in variants:
+        item = re.sub(r"\s+", " ", item).strip(" ,;；")
+        if item and item not in seen:
+            seen.add(item)
+            out.append(item)
+    return out
 
 
 def geocode_all(names, viewbox=None, delay=0.0, progress_cb=None):
@@ -85,8 +141,11 @@ def build_duration_matrix(coords):
     """coords: [(lat, lon), ...] -> (duration_matrix_秒, distance_matrix_米)"""
     coord_str = ";".join(f"{lon},{lat}" for lat, lon in coords)
     url = OSRM_TABLE_URL.format(coord_str)
-    resp = requests.get(url, params={"annotations": "duration,distance"}, timeout=30)
-    resp.raise_for_status()
+    try:
+        resp = HTTP.get(url, params={"annotations": "duration,distance"}, timeout=30)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise _request_error("OSRM 距离矩阵", e) from e
     data = resp.json()
     if data.get("code") != "Ok":
         raise RouteError(f"OSRM 距离矩阵查询失败：{data.get('message')}")
@@ -94,7 +153,16 @@ def build_duration_matrix(coords):
 
 
 def _path_cost(matrix, order):
-    return sum(matrix[order[i]][order[i + 1]] for i in range(len(order) - 1))
+    return sum(_edge_cost(matrix[order[i]][order[i + 1]]) for i in range(len(order) - 1))
+
+
+def _edge_cost(value):
+    """把 OSRM 表里可能出现的空值当成不可达，避免优化阶段直接炸掉。"""
+    if value is None:
+        return float("inf")
+    if isinstance(value, (int, float)):
+        return float(value)
+    return float("inf")
 
 
 def _solve_exact(matrix, n, mode, start_idx, end_idx):
@@ -137,7 +205,7 @@ def _solve_nearest_neighbor(matrix, n, mode, start_idx, end_idx):
         order = [start_idx]
         cur = start_idx
         while remaining:
-            nxt = min(remaining, key=lambda i: matrix[cur][i])
+            nxt = min(remaining, key=lambda i: _edge_cost(matrix[cur][i]))
             order.append(nxt)
             remaining.remove(nxt)
             cur = nxt
@@ -148,7 +216,7 @@ def _solve_nearest_neighbor(matrix, n, mode, start_idx, end_idx):
         order = [start]
         cur = start
         while remaining:
-            nxt = min(remaining, key=lambda i: matrix[cur][i])
+            nxt = min(remaining, key=lambda i: _edge_cost(matrix[cur][i]))
             order.append(nxt)
             remaining.remove(nxt)
             cur = nxt
@@ -191,15 +259,18 @@ def get_route_geometry(coords_in_order):
     """coords_in_order: [(lat, lon), ...] 已排好顺序 -> (polyline点列表, 总距离米, 总时长秒)"""
     coord_str = ";".join(f"{lon},{lat}" for lat, lon in coords_in_order)
     url = OSRM_ROUTE_URL.format(coord_str)
-    resp = requests.get(url, params={"overview": "full", "geometries": "geojson"}, timeout=30)
-    resp.raise_for_status()
+    try:
+        resp = HTTP.get(url, params={"overview": "full", "geometries": "geojson"}, timeout=30)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise _request_error("OSRM 路线", e) from e
     data = resp.json()
     if data.get("code") != "Ok":
         raise RouteError(f"OSRM 路线查询失败：{data.get('message')}")
     route = data["routes"][0]
     geometry = route["geometry"]["coordinates"]
     points = [(lat, lon) for lon, lat in geometry]
-    return points, route["distance"], route["duration"]
+    return points, float(route["distance"] or 0.0), float(route["duration"] or 0.0)
 
 
 def _cluster_by_pixel_distance(points, radius):
@@ -325,8 +396,11 @@ def _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat
     if route_points:
         params["path"] = f"color:0x1a73e8ff|weight:5|enc:{_simplify_route_for_path(route_points)}"
 
-    resp = requests.get(STATIC_MAP_URL, params=params, timeout=30)
-    resp.raise_for_status()
+    try:
+        resp = HTTP.get(STATIC_MAP_URL, params=params, timeout=30)
+        resp.raise_for_status()
+    except requests.RequestException as e:
+        raise _request_error("Google Static Maps", e) from e
     return Image.open(BytesIO(resp.content)).convert("RGB")
 
 

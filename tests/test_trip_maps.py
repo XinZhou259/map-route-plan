@@ -76,6 +76,30 @@ def test_单天地名查不到不中断整趟(monkeypatch, tmp_path):
     assert results[1].ok
 
 
+def test_osrm_no_route时改用直线降级(monkeypatch, tmp_path):
+    fake_core(monkeypatch)
+    captured = {}
+
+    def get_route_geometry(coords):
+        raise core.RouteError('OSRM 路线请求失败：HTTP 400: {"message":"Impossible route between points","code":"NoRoute"}')
+
+    def render_map(stops, route_points, out_path, **kwargs):
+        captured["route_points"] = route_points
+        with open(out_path, "w", encoding="utf-8") as f:
+            f.write("fake png")
+        return out_path
+
+    monkeypatch.setattr(core, "get_route_geometry", get_route_geometry)
+    monkeypatch.setattr(core, "render_map", render_map)
+
+    results = trip_maps.generate_day_maps(
+        make_itinerary([("Day 1", ["Hotel", "A", "B"])]), str(tmp_path))
+
+    assert results[0].ok
+    assert results[0].note
+    assert captured["route_points"] == [COORDS["Hotel"], COORDS["A"], COORDS["B"]]
+
+
 def test_重复地名只查一次(monkeypatch, tmp_path):
     calls = []
     fake_core(monkeypatch, calls)
@@ -83,6 +107,35 @@ def test_重复地名只查一次(monkeypatch, tmp_path):
         make_itinerary([("Day 1", ["Hotel", "A", "Hotel"]), ("Day 2", ["Hotel", "A"])]),
         str(tmp_path))
     assert calls == ["Hotel", "A"]
+
+
+def test_优化模式下矩阵空值也能继续生成(monkeypatch, tmp_path):
+    fake_core(monkeypatch)
+
+    def build_duration_matrix(coords):
+        return (
+            [
+                [0, 10, None],
+                [10, 0, 5],
+                [None, 5, 0],
+            ],
+            [
+                [0, 100, None],
+                [100, 0, 50],
+                [None, 50, 0],
+            ],
+        )
+
+    monkeypatch.setattr(core, "build_duration_matrix", build_duration_matrix)
+
+    results = trip_maps.generate_day_maps(
+        make_itinerary([("Day 1", ["Hotel", "A", "B"])]),
+        str(tmp_path),
+        optimize=True,
+    )
+
+    assert results[0].ok
+    assert [s["name"] for s in results[0].stops] == ["Hotel", "A", "B"]
 
 
 def test_优化模式下首尾相同按环线处理(monkeypatch):

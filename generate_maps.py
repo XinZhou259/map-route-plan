@@ -7,6 +7,10 @@
 import argparse
 import sys
 
+import temp_setup
+
+temp_setup.configure_temp_dir()
+
 import core
 import docx_parser
 import itinerary as itin

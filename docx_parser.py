@@ -43,7 +43,20 @@ CJK = re.compile(r"[㐀-鿿぀-ヿ]")
 
 # 这些开头的行是说明性文字，不是地点
 NOISE_PREFIXES = ("备注", "注意", "提示", "小贴士", "预算", "花费", "费用", "天气", "打包",
-                  "note", "notes", "tips", "tip", "budget", "reminder")
+                  "note", "notes", "tips", "tip", "budget", "reminder",
+                  "google maps search")
+
+# 这些更像活动/餐食/流程动作，不应该被当成地名
+ACTIVITY_PREFIXES = (
+    "吃", "喝", "买", "逛", "拍照", "散步", "休息", "午餐", "晚餐", "早餐",
+    "早饭", "午饭", "加油", "取车", "还车", "入住", "退房", "集合", "出发",
+    "返回", "回酒店", "上车", "下车", "登船", "上船", "下船",
+)
+
+SECTION_HEADERS = (
+    "住宿", "酒店", "备注", "注意", "提示", "小贴士", "餐食", "行程", "安排",
+    "费用", "预算", "导航搜索词",
+)
 
 MAX_CJK_PLACE_LEN = 24   # 中文地名很少超过这个长度，更长的按叙述性文字处理
 MIN_PLACE_LEN = 2
@@ -90,14 +103,43 @@ def parse_lines(lines):
     """核心解析逻辑，输入是纯文本行，方便单测"""
     itinerary = Itinerary()
     current = None
+    day_lines = []
+    nav_lines = []
+    nav_mode = False
+    nav_found = False
+
+    def flush_day():
+        nonlocal current, day_lines, nav_lines, nav_mode, nav_found
+        if current is None:
+            return
+
+        source_lines = nav_lines if nav_found else day_lines
+        for source_line in source_lines:
+            places = extract_places(source_line)
+            if places:
+                current.stops.extend(places)
+            else:
+                itinerary.unparsed.append(f"{current.label}｜{source_line}")
+
+        current = None
+        day_lines = []
+        nav_lines = []
+        nav_mode = False
+        nav_found = False
+
     for raw in lines:
         line = (raw or "").strip()
         if not line:
             continue
 
         if _is_day_heading(line):
+            flush_day()
             current = DayPlan(label=line, stops=[])
             itinerary.days.append(current)
+            day_lines = []
+            nav_lines = []
+            nav_mode = False
+            nav_found = False
             continue
 
         if current is None:
@@ -108,17 +150,48 @@ def parse_lines(lines):
                 itinerary.unparsed.append(line)
             continue
 
-        places = extract_places(line)
-        if places:
-            current.stops.extend(places)
-        else:
-            itinerary.unparsed.append(f"{current.label}｜{line}")
+        day_lines.append(line)
+
+        if _is_nav_heading(line):
+            nav_found = True
+            nav_mode = True
+            payload = _nav_payload(line)
+            if payload:
+                nav_lines.append(payload)
+            continue
+
+        if nav_mode:
+            if _is_section_header(line):
+                nav_mode = False
+                continue
+            nav_lines.append(line)
+
+    flush_day()
 
     return itinerary.cleaned()
 
 
 def _is_day_heading(line):
     return any(p.match(line) for p in DAY_PATTERNS)
+
+
+def _is_nav_heading(line):
+    return "导航搜索词" in line
+
+
+def _is_section_header(line):
+    stripped = line.strip()
+    if not stripped:
+        return False
+    head = re.split(r"[:：\s]", stripped, maxsplit=1)[0]
+    return any(head.startswith(prefix) for prefix in SECTION_HEADERS)
+
+
+def _nav_payload(line):
+    parts = re.split(r"[:：]", line, maxsplit=1)
+    if len(parts) == 2:
+        return parts[1].strip()
+    return ""
 
 
 def extract_places(line):
@@ -153,6 +226,10 @@ def _extract_place(fragment):
     candidates = [c for c in LATIN_PHRASE.findall(text) if _looks_like_name(c)]
     if candidates:
         return max(candidates, key=len).strip(" ,.-")
+
+    if _looks_like_activity(text):
+        return None
+
     if len(text) <= MAX_CJK_PLACE_LEN and not text.endswith("。"):
         return text
     return None
@@ -174,7 +251,23 @@ def _is_noise(text):
     lowered = text.lower()
     if lowered.startswith(NOISE_PREFIXES):
         return True
+    if "google maps search" in lowered:
+        return True
     return not re.search(r"[A-Za-z一-鿿]", text)
+
+
+def _looks_like_activity(text):
+    stripped = text.strip()
+    if not stripped:
+        return False
+    if stripped.startswith(ACTIVITY_PREFIXES):
+        return True
+    if len(stripped) <= 8:
+        return any(keyword in stripped for keyword in (
+            "午餐", "晚餐", "早餐", "早饭", "午饭", "拍照", "散步", "休息",
+            "吃饭", "喝咖啡", "咖啡", "甜点", "点心", "三明治", "汉堡", "沙拉",
+        ))
+    return False
 
 
 def _has_cjk(text):

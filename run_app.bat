@@ -3,9 +3,15 @@ rem Double-click this file to start the trip route mapper web page.
 rem Keep this file pure ASCII - non-ASCII characters break cmd.exe batch parsing.
 cd /d "%~dp0"
 
-where python >nul 2>nul
-if errorlevel 1 (
-    echo [ERROR] Python not found in PATH. Install Python 3 first.
+if not exist ".tmp" mkdir ".tmp"
+set "TMPDIR=%TEMP%"
+set "TEMP=%TEMP%"
+set "TMP=%TEMP%"
+
+set "PYTHON=%~dp0.venv\Scripts\python.exe"
+if not exist "%PYTHON%" (
+    echo [ERROR] Virtual environment Python not found: %PYTHON%
+    echo [ERROR] Create or repair the .venv folder, then try again.
     pause
     exit /b 1
 )
@@ -18,7 +24,7 @@ if not exist ".env" (
 echo Starting Trip Route Mapper... the browser will open automatically.
 echo Close this window to stop the app.
 echo.
-python -m streamlit run app.py
+"%PYTHON%" -m streamlit run app.py
 
 echo.
 echo App stopped. Press any key to close this window.

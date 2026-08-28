@@ -20,6 +20,7 @@ class DayResult:
     distance_m: float = 0.0
     duration_s: float = 0.0
     error: str = ""
+    note: str = ""
 
     @property
     def ok(self):
@@ -72,15 +73,28 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
 
     try:
         coords = []
-        for name in day.stops:
-            p = cache.get(name)
+        for pos, name in enumerate(day.stops, start=1):
+            try:
+                p = cache.get(name)
+            except core.RouteError as e:
+                result.error = f"{day.label} 第{pos}个地点「{name}」：{e}"
+                return result
             coords.append((p["lat"], p["lon"]))
 
         names = list(day.stops)
         if optimize:
             names, coords = _optimize(names, coords)
 
-        route_points, dist_m, dur_s = core.get_route_geometry(coords)
+        try:
+            route_points, dist_m, dur_s = core.get_route_geometry(coords)
+        except core.RouteError as e:
+            if _is_no_route_error(str(e)):
+                route_points = coords
+                dist_m = _haversine_path_distance(coords)
+                dur_s = _estimate_drive_duration(dist_m)
+                result.note = "OSRM 没有可驾车路线，已改用直线段绘图和估算距离/时长"
+            else:
+                raise
     except core.RouteError as e:
         result.error = str(e)
         return result
@@ -97,6 +111,36 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
     result.duration_s = dur_s
     core.render_map(result.stops, route_points, result.image_path, title=day.label)
     return result
+
+
+def _is_no_route_error(message):
+    lowered = (message or "").lower()
+    return "noroute" in lowered or "impossible route between points" in lowered
+
+
+def _haversine_path_distance(coords):
+    """按相邻点直线距离估算总路程，作为 OSRM 无路可走时的降级方案。"""
+    total = 0.0
+    for (lat1, lon1), (lat2, lon2) in zip(coords, coords[1:]):
+        total += _haversine_distance(lat1, lon1, lat2, lon2)
+    return total
+
+
+def _estimate_drive_duration(distance_m, kmh=40.0):
+    """直线降级时的粗略时长估算，默认按 40 km/h。"""
+    if distance_m <= 0:
+        return 0.0
+    return distance_m / (kmh * 1000 / 3600)
+
+
+def _haversine_distance(lat1, lon1, lat2, lon2):
+    from math import asin, cos, radians, sin, sqrt
+
+    r = 6371000.0
+    dlat = radians(lat2 - lat1)
+    dlon = radians(lon2 - lon1)
+    a = sin(dlat / 2) ** 2 + cos(radians(lat1)) * cos(radians(lat2)) * sin(dlon / 2) ** 2
+    return 2 * r * asin(sqrt(a))
 
 
 def _optimize(names, coords):

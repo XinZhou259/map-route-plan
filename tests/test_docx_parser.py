@@ -70,6 +70,38 @@ def test_纯中文短地名保留():
 
 
 @pytest.mark.parametrize("line", [
+    "吃三明治",
+    "午餐：三明治",
+    "拍照打卡",
+    "休息一下",
+])
+def test_活动性文字不当成地点(line):
+    assert docx_parser.extract_places(line) == []
+
+
+def test_行动词后面跟着真地点仍保留():
+    assert docx_parser.extract_places("吃完去 Hilo Farmers Market") == [
+        "Hilo Farmers Market"]
+
+
+def test_导航搜索词只取该段():
+    lines = [
+        "Day 2",
+        "- 早餐 Alii Drive",
+        "导航搜索词",
+        "- Hulihe'e Palace",
+        "Mokuaikaua Church",
+        "KTA Super Stores Kailua-Kona",
+        "备注：注意防晒",
+    ]
+    result = docx_parser.parse_lines(lines)
+    assert [d.label for d in result.days] == ["Day 2"]
+    assert result.days[0].stops == [
+        "Hulihe'e Palace", "Mokuaikaua Church", "KTA Super Stores Kailua-Kona"]
+    assert all("早餐" not in u for u in result.unparsed)
+
+
+@pytest.mark.parametrize("line", [
     "备注：来回车程较长，早点出发",
     "Tips: bring sunscreen and water",
     "提示：岛上加油站少",
@@ -78,6 +110,11 @@ def test_纯中文短地名保留():
 ])
 def test_说明性文字不当成地点(line):
     assert docx_parser.extract_places(line) == []
+
+
+def test_网页搜索占位词不当成地点():
+    assert docx_parser.extract_places("Google Maps Search") == []
+    assert docx_parser.extract_places("Google Maps Search: Kona") == []
 
 
 def test_解析纯文本行():

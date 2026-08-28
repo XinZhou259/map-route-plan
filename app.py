@@ -1,11 +1,17 @@
 # -*- coding: utf-8 -*-
 """
 多天自驾行程路线图生成器（Streamlit 页面）
-运行方式：streamlit run app.py，或者双击 run_app.bat
+运行方式：.venv\\Scripts\\python.exe -m streamlit run app.py，或者双击 run_app.bat
 """
 import io
 import os
+import re
 import zipfile
+import traceback
+
+import temp_setup
+
+temp_setup.configure_temp_dir()
 
 import streamlit as st
 
@@ -31,6 +37,22 @@ st.session_state.setdefault("loaded_file", "")
 if "pending_text" in st.session_state:
     st.session_state["itinerary_text"] = st.session_state.pop("pending_text")
 
+
+def _infer_lodging(lines):
+    """从文档顶部的住宿/酒店说明里尽量猜出酒店名。"""
+    for raw in lines or []:
+        line = (raw or "").strip()
+        if not line:
+            continue
+        if not (line.startswith("住宿") or line.startswith("酒店")):
+            continue
+        parts = re.split(r"[:：]", line, maxsplit=1)
+        if len(parts) == 2:
+            value = parts[1].strip()
+            if value:
+                return value
+    return ""
+
 with st.sidebar:
     st.header("设置")
     region_hint = st.text_input(
@@ -52,6 +74,7 @@ if uploaded is not None:
             parsed = docx_parser.parse_document(uploaded, filename=uploaded.name)
             st.session_state["itinerary_text"] = itin.to_text(parsed)
             st.session_state["unparsed"] = parsed.unparsed
+            st.session_state["default_lodging"] = _infer_lodging(parsed.unparsed)
             st.session_state["loaded_file"] = file_id
             st.session_state["results"] = None
             st.success(f"已解析出 {len(parsed.days)} 天行程，请在下面核对/修改后再生成。")
@@ -84,69 +107,93 @@ if parsed_itinerary.days:
     st.caption("将生成：" + "、".join(f"{d.label}（{len(d.stops)} 个地点）" for d in parsed_itinerary.days))
 
 if st.button("③ 生成全部路线图", type="primary", disabled=not parsed_itinerary.days):
-    final = itin.apply_defaults(parsed_itinerary, region_hint=region_hint)
+    lodging = (fill_start or st.session_state.get("default_lodging", "")).strip()
+    route_optimize = optimize or bool(lodging or fill_start or fill_end)
+    final = itin.apply_defaults(
+        parsed_itinerary,
+        start=fill_start or lodging,
+        end=fill_end or lodging,
+        region_hint=region_hint,
+    )
     progress = st.progress(0.0, text="准备中...")
 
     def on_progress(done, total, label):
         progress.progress((done - 1) / total, text=f"正在生成 {label}（{done}/{total}）...")
 
     try:
-        results = trip_maps.generate_day_maps(final, OUT_DIR, optimize=optimize,
+        results = trip_maps.generate_day_maps(final, OUT_DIR, optimize=route_optimize,
                                               progress_cb=on_progress)
     except core.RouteError as e:
         progress.empty()
         st.error(f"生成失败：{e}")
+        with st.expander("查看完整 traceback"):
+            st.code(traceback.format_exc())
+        st.stop()
+    except Exception as e:
+        progress.empty()
+        st.error(f"生成阶段出错：{type(e).__name__}: {e}")
+        with st.expander("查看完整 traceback"):
+            st.code(traceback.format_exc())
         st.stop()
     progress.empty()
     st.session_state["results"] = results
 
 results = st.session_state["results"]
 if results:
-    st.subheader("④ 结果")
-    summary = trip_maps.summarize(results)
-    c1, c2, c3 = st.columns(3)
-    c1.metric("成功天数", f"{summary['ok']} / {summary['days']}")
-    c2.metric("总驾车距离", core.format_distance(summary["total_distance_m"]))
-    c3.metric("总驾车时长", core.format_duration(summary["total_duration_s"]))
+    try:
+        st.subheader("④ 结果")
+        summary = trip_maps.summarize(results)
+        c1, c2, c3 = st.columns(3)
+        c1.metric("成功天数", f"{summary['ok']} / {summary['days']}")
+        c2.metric("总驾车距离", core.format_distance(summary["total_distance_m"]))
+        c3.metric("总驾车时长", core.format_duration(summary["total_duration_s"]))
 
-    ok_results = [r for r in results if r.ok]
-    if ok_results:
-        buffer = io.BytesIO()
-        with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
-            for r in ok_results:
-                zf.write(r.image_path, os.path.basename(r.image_path))
-        st.download_button("打包下载全部图片 (ZIP)", buffer.getvalue(),
-                           file_name="trip_maps.zip", mime="application/zip")
+        ok_results = [r for r in results if r.ok]
+        if ok_results:
+            buffer = io.BytesIO()
+            with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
+                for r in ok_results:
+                    zf.write(r.image_path, os.path.basename(r.image_path))
+            st.download_button("打包下载全部图片 (ZIP)", buffer.getvalue(),
+                               file_name="trip_maps.zip", mime="application/zip")
 
-    tabs = st.tabs(["总览"] + [f"Day {r.index}" for r in results])
+        tabs = st.tabs(["总览"] + [f"Day {r.index}" for r in results])
 
-    with tabs[0]:
-        cols = st.columns(2)
-        for i, r in enumerate(results):
-            with cols[i % 2]:
+        with tabs[0]:
+            cols = st.columns(2)
+            for i, r in enumerate(results):
+                with cols[i % 2]:
+                    st.markdown(f"**{r.label}**")
+                    if r.ok:
+                        st.image(r.image_path)
+                        st.caption(f"{core.format_distance(r.distance_m)} · "
+                                   f"{core.format_duration(r.duration_s)}")
+                        if r.note:
+                            st.warning(r.note)
+                    else:
+                        st.warning(r.error)
+
+        for tab, r in zip(tabs[1:], results):
+            with tab:
                 st.markdown(f"**{r.label}**")
-                if r.ok:
+                if not r.ok:
+                    st.error(r.error)
+                    continue
+                left, right = st.columns([3, 1])
+                with left:
                     st.image(r.image_path)
-                    st.caption(f"{core.format_distance(r.distance_m)} · "
-                               f"{core.format_duration(r.duration_s)}")
-                else:
-                    st.warning(r.error)
-
-    for tab, r in zip(tabs[1:], results):
-        with tab:
-            st.markdown(f"**{r.label}**")
-            if not r.ok:
-                st.error(r.error)
-                continue
-            left, right = st.columns([3, 1])
-            with left:
-                st.image(r.image_path)
-            with right:
-                st.metric("距离", core.format_distance(r.distance_m))
-                st.metric("时长", core.format_duration(r.duration_s))
-                st.write("**访问顺序：**")
-                for s in r.stops:
-                    st.write(f"{s['order']}. {s['name']}")
-                with open(r.image_path, "rb") as f:
-                    st.download_button("下载这张图 (PNG)", f, file_name=f"day{r.index}.png",
-                                       mime="image/png", key=f"dl{r.index}")
+                with right:
+                    st.metric("距离", core.format_distance(r.distance_m))
+                    st.metric("时长", core.format_duration(r.duration_s))
+                    if r.note:
+                        st.warning(r.note)
+                    st.write("**访问顺序：**")
+                    for s in r.stops:
+                        st.write(f"{s['order']}. {s['name']}")
+                    with open(r.image_path, "rb") as f:
+                        st.download_button("下载这张图 (PNG)", f, file_name=f"day{r.index}.png",
+                                           mime="image/png", key=f"dl{r.index}")
+    except Exception as e:
+        st.error(f"结果展示阶段出错：{type(e).__name__}: {e}")
+        with st.expander("查看完整 traceback"):
+            st.code(traceback.format_exc())

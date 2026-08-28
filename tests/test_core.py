@@ -59,3 +59,14 @@ def test_格式化时长和距离():
     assert core.format_duration(90) == "2分钟"
     assert core.format_duration(3900) == "1小时5分钟"
     assert core.format_distance(12340) == "12.3 公里"
+
+
+def test_优化时遇到空值不会炸():
+    matrix = [
+        [0, 1, None],
+        [1, 0, 1],
+        [None, 1, 0],
+    ]
+    order, cost = core.solve_order(matrix, 3, mode="fixed_both", start_idx=0, end_idx=2)
+    assert order == [0, 1, 2]
+    assert cost == 2

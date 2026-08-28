@@ -22,10 +22,10 @@
 ## 常用命令
 
 ```bash
-python -m pytest tests -q                      # 全量（离线，几秒）
+.venv\Scripts\python.exe -m pytest tests -q    # 全量（离线，几秒）
 python -m pytest tests/test_docx_parser.py -q  # 只测解析
-streamlit run app.py                           # 起页面（或双击 run_app.bat）
-python generate_maps.py samples/big_island_7days.docx --region Hawaii   # 联网端到端验证
+.venv\Scripts\python.exe -m streamlit run app.py  # 起页面（或双击 run_app.bat）
+.venv\Scripts\python.exe generate_maps.py samples/big_island_7days.docx --region Hawaii   # 联网端到端验证
 ```
 
 ## 测试范围怎么定

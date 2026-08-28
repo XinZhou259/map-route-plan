@@ -49,3 +49,29 @@ def test_地区提示拼在地点后面():
 def test_默认起终点也会带上地区提示():
     result = itin.apply_defaults(make([("Day 1", ["A"])]), start="Hotel", region_hint="Hawaii")
     assert result.days[0].stops[0] == "Hotel, Hawaii"
+
+
+def test_none_也会被当成空行程处理():
+    result = itin.Itinerary(title=None, days=[itin.DayPlan(label="Day 3", stops=None)], unparsed=None).cleaned()
+    assert result.title == ""
+    assert result.days == []
+    assert result.unparsed == []
+
+
+def test_from_text_会去掉地点后面的说明尾巴():
+    result = itin.from_text(
+        "# Day 3\n"
+        "Hilo Farmers Market\n"
+        "Akaka Falls State Park这是day 3 的信息\n"
+    )
+    assert result.days[0].stops == ["Hilo Farmers Market", "Akaka Falls State Park"]
+
+
+def test_构造时就会把_none_归一化():
+    day = itin.DayPlan(label=None, stops=None)
+    trip = itin.Itinerary(title=None, days=None, unparsed=None)
+    assert day.label == ""
+    assert day.stops == []
+    assert trip.title == ""
+    assert trip.days == []
+    assert trip.unparsed == []

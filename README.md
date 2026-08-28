@@ -18,7 +18,7 @@
 ## 快速开始
 
 ```bash
-pip install -r requirements.txt
+uv pip install -r requirements.txt
 ```
 
 在项目根目录建 `.env`：
@@ -29,12 +29,12 @@ GOOGLE_MAPS_API_KEY=你的key
 
 需要在 Google Cloud 控制台开启 **Places API (New)** 和 **Maps Static API**。
 
-启动页面：**双击 `run_app.bat`**（或 `streamlit run app.py`），浏览器会自动打开。
+启动页面：**双击 `run_app.bat`**（或 `.venv\Scripts\python.exe -m streamlit run app.py`），浏览器会自动打开。
 
 命令行方式：
 
 ```bash
-python generate_maps.py "行程.docx" --region Hawaii --start "Wyndham Kona" --end "Wyndham Kona"
+.venv\Scripts\python.exe generate_maps.py "行程.docx" --region Hawaii --start "Wyndham Kona" --end "Wyndham Kona"
 ```
 
 | 参数 | 说明 |
@@ -78,7 +78,7 @@ python generate_maps.py "行程.docx" --region Hawaii --start "Wyndham Kona" --e
 ## 测试
 
 ```bash
-python -m pytest tests -q
+.venv\Scripts\python.exe -m pytest tests -q
 ```
 
 全部离线运行，不会调用 Google / OSRM。
