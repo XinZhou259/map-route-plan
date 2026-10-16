@@ -19,6 +19,7 @@ import core
 import docx_parser
 import itinerary as itin
 import trip_maps
+import trip_report
 
 OUT_DIR = "output"
 
@@ -144,12 +145,24 @@ if results:
     try:
         ok_results = [r for r in results if r.ok]
         if ok_results:
+            # Word 文件只在结果变了时生成一次，切 tab 等重跑不再重新拼
+            if st.session_state.get("report_of") is not results:
+                doc_name = st.session_state["loaded_file"].split(":")[0]
+                title = os.path.splitext(doc_name)[0] or "行程路线图"
+                st.session_state["report_docx"] = trip_report.build_docx(results, title=title)
+                st.session_state["report_of"] = results
+
             buffer = io.BytesIO()
             with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as zf:
                 for r in ok_results:
                     zf.write(r.image_path, os.path.basename(r.image_path))
-            st.download_button("打包下载全部图片 (ZIP)", buffer.getvalue(),
-                               file_name="trip_maps.zip", mime="application/zip")
+            dl_cols = st.columns(2)
+            dl_cols[0].download_button(
+                "下载可打印的 Word 文件（图 + 每段车程）", st.session_state["report_docx"],
+                file_name="trip_maps.docx", type="primary",
+                mime="application/vnd.openxmlformats-officedocument.wordprocessingml.document")
+            dl_cols[1].download_button("打包下载全部图片 (ZIP)", buffer.getvalue(),
+                                       file_name="trip_maps.zip", mime="application/zip")
 
         tabs = st.tabs(["总览"] + [f"Day {r.index}" for r in results])
 

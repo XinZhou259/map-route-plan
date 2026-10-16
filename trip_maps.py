@@ -29,6 +29,8 @@ class DayResult:
         return not self.error
 
 
+MAP_WIDTH, MAP_HEIGHT = 1200, 900   # 路线图本身的像素尺寸，下面另拼编号对照表（trip_report 按这个高度裁掉对照表）
+
 OUTLIER_KM = 300          # 离整趟行程中心超过这个距离的地点，怀疑是搜到了同名的别处
 NEAR_BOX_DEG = 1.5        # 重新搜索时偏向的范围（行程中心 ± 这么多度）
 
@@ -163,7 +165,8 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
     result.image_path = os.path.join(out_dir, f"day{index}.png")
     result.distance_m = dist_m
     result.duration_s = dur_s
-    core.render_map(result.stops, route_points, result.image_path, title=day.label)
+    core.render_map(result.stops, route_points, result.image_path,
+                    width=MAP_WIDTH, height=MAP_HEIGHT, title=day.label)
     return result
 
 

@@ -40,6 +40,7 @@ python -m pytest tests/test_docx_parser.py -q  # 只测解析
 | 改 `core.py` 的纯计算部分 | `test_core.py` |
 | 改 `core.py` 的对外函数签名 | `test_core.py` + `test_trip_maps.py`，并手动联网跑一次 `generate_maps.py` |
 | 只改 `app.py` 布局/文案 | `test_app_smoke.py` |
+| 改 Word 导出（`trip_report.py`） | `test_trip_report.py`，版式手动导出一次用 Word 打开看 |
 | 改出图逻辑（`render_map`） | 单测覆盖不到视觉效果，**手动跑一次 `generate_maps.py` 看图** |
 
 联网的那次手动验证只在真的动了 `core.py` 或出图逻辑时做，日常改解析/页面不需要（会花 API 额度）。

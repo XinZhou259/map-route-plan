@@ -6,6 +6,7 @@
 - 顺序优化用暴力全排列（地点数较少时最优），过多时退化为最近邻近似
 - Google Static Maps API 出底图，配合 Pillow 在图上画路线、编号、地点名称
 """
+import functools
 import itertools
 import math
 import os
@@ -420,7 +421,9 @@ def _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat
     return Image.open(BytesIO(resp.content)).convert("RGB")
 
 
-# 需要能显示中文：按 macOS / Windows / Linux 常见字体依次尝试
+# 图上的字要能显示中文和西文带音标的字母：按 macOS / Windows / Linux 常见字体依次尝试，
+# 每段文字挑第一个能把它全部显示出来的字体（缺字会画成"方块里一个叉"）。
+# 比如 Hiragino 没有夏威夷语的 ʻ，Pillow 自带的兜底字体连中文和 ñ 都没有。
 _FONT_CANDIDATES = [
     "/System/Library/Fonts/Hiragino Sans GB.ttc",
     "/System/Library/Fonts/STHeiti Medium.ttc",
@@ -428,8 +431,10 @@ _FONT_CANDIDATES = [
     "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
     "/Library/Fonts/Arial Unicode.ttf",
     "msyh.ttc",
+    "seguisym.ttf",
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
     "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
 ]
 _BOLD_FONT_CANDIDATES = [
     "/System/Library/Fonts/STHeiti Medium.ttc",
@@ -439,15 +444,31 @@ _BOLD_FONT_CANDIDATES = [
     "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
 ]
 
+_MISSING_GLYPH_PROBE = "\U0010fffd"  # 私用区码位，正常字体都没有：画出来就是这个字体的缺字方块
 
-def _load_font(size, bold=False):
+
+@functools.lru_cache(maxsize=None)
+def _try_font(path, size):
+    try:
+        return ImageFont.truetype(path, size)
+    except OSError:
+        return None
+
+
+def _missing_chars(font, text):
+    missing = bytes(font.getmask(_MISSING_GLYPH_PROBE))
+    return [ch for ch in set(text) if not ch.isspace() and bytes(font.getmask(ch)) == missing]
+
+
+def _font_for(text, size, bold=False):
+    """挑一个能完整显示 text 的字体；都显示不全时取缺字最少的"""
     candidates = (_BOLD_FONT_CANDIDATES + _FONT_CANDIDATES) if bold else _FONT_CANDIDATES
-    for path in candidates:
-        try:
-            return ImageFont.truetype(path, size)
-        except OSError:
-            continue
-    return ImageFont.load_default(size)
+    fonts = [f for f in (_try_font(p, size) for p in candidates) if f is not None]
+    fonts.append(ImageFont.load_default(size))
+    for font in fonts:
+        if not _missing_chars(font, text):
+            return font
+    return min(fonts, key=lambda f: len(_missing_chars(f, text)))
 
 
 def render_map(stops, route_points, out_path, width=1200, height=900, title=None):
@@ -487,9 +508,7 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
     image = _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat_center, route_points)
     draw = ImageDraw.Draw(image)
 
-    num_font = _load_font(20, bold=True)
-    label_font = _load_font(22)
-    name_font = _load_font(17)
+    num_font = _font_for("0123456789", 20, bold=True)
 
     marker_d = 32  # 圆圈直径
     marker_r = marker_d / 2
@@ -552,6 +571,7 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
                 ux, uy = ux / dist, uy / dist
 
             name = stops[i]["name"]
+            name_font = _font_for(name, 17)
             bbox = draw.textbbox((0, 0), name, font=name_font)
             tw, th = bbox[2] - bbox[0], bbox[3] - bbox[1]
             anchor_x = px + ux * (marker_r + 8)
@@ -564,7 +584,7 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
                        stroke_width=3, stroke_fill="white")
 
     if title:
-        draw.text((20, 15), title, fill="black", font=label_font)
+        draw.text((20, 15), title, fill="black", font=_font_for(title, 22))
 
     # 图片底部加编号对照表（图上圆圈只放数字，具体地名列在这里，方便打印后对照），
     # 每一站后面附上从上一站过来的车程
@@ -581,7 +601,7 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
     ldraw = ImageDraw.Draw(final)
     y = height + 15
     for line in legend_lines:
-        ldraw.text((20, y), line, fill="black", font=label_font)
+        ldraw.text((20, y), line, fill="black", font=_font_for(line, 22))
         y += 30
 
     final.save(out_path)

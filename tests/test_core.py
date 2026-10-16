@@ -92,3 +92,15 @@ def test_默认沿用系统代理(monkeypatch):
 def test_设了IGNORE_SYSTEM_PROXY才绕过系统代理(monkeypatch):
     monkeypatch.setenv("IGNORE_SYSTEM_PROXY", "1")
     assert not core._make_session().trust_env
+
+
+def test_识别字体里缺的字():
+    from PIL import ImageFont
+    fallback = ImageFont.load_default(20)   # Pillow 自带字体：只有基本拉丁字母
+    assert core._missing_chars(fallback, "Hilo Market") == []
+    assert sorted(core._missing_chars(fallback, "Señora 中")) == sorted(["ñ", "中"])
+
+
+def test_候选字体都没有时退回自带字体(monkeypatch):
+    monkeypatch.setattr(core, "_FONT_CANDIDATES", ["/no/such/font.ttf"])
+    assert core._font_for("Hilo", 20) is not None

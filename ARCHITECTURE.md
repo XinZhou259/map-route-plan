@@ -13,7 +13,8 @@
   trip_maps.generate_day_maps()               逐天编排：地理编码 → (可选)排序 → 路线 → 出图
         │        core.*                       所有外部服务调用集中在这一层
         ▼
-   output/day1.png ... dayN.png  +  DayResult（距离/时长/顺序/错误）
+   output/day1.png ... dayN.png  +  DayResult（距离/时长/顺序/每段车程/错误）
+        │  trip_report.build_docx()           可打印的 Word：每天一页（标题、路线图、每站车程表）
 ```
 
 上层入口有两个，走的是同一条链路：`app.py`（Streamlit 页面）和 `generate_maps.py`（命令行）。
@@ -26,6 +27,7 @@
 | `docx_parser.py` | 文档 → `Itinerary` 的规则解析 | `itinerary`、python-docx | `app`、`generate_maps` |
 | `core.py` | 地理编码、距离矩阵、顺序求解、路线几何、画图 | Google API / OSRM / Pillow / staticmap | `trip_maps` |
 | `trip_maps.py` | 逐天编排、地名缓存、失败隔离、汇总 | `core`、`itinerary` | `app`、`generate_maps` |
+| `trip_report.py` | 结果导出成可打印 Word（每天一页） | `trip_maps`、`core.format_*`、python-docx、Pillow | `app` |
 | `app.py` | Streamlit 页面 | 上面全部 | — |
 | `generate_maps.py` | 命令行入口 | 上面全部 | — |
 
@@ -85,7 +87,8 @@
 | `test_docx_parser.py` | 天标题识别、前缀剥离、分隔符、中英混排取名、噪声过滤、示例 docx/txt 端到端解析 |
 | `test_itinerary.py` | 清理规则、文本序列化往返、补起终点、地区提示拼接 |
 | `test_trip_maps.py` | 编排逻辑（外部调用全部 monkeypatch）：顺序、失败隔离、地名缓存、环线判定、汇总 |
-| `test_core.py` | 纯计算部分：折线编码、RDP 简化、标注聚簇、顺序求解、格式化 |
+| `test_core.py` | 纯计算部分：折线编码、RDP 简化、标注聚簇、顺序求解、格式化、缺字检测 |
+| `test_trip_report.py` | Word 导出：标题/路线/车程表、裁掉图片底部对照表、失败的天 |
 | `test_app_smoke.py` | Streamlit `AppTest` 冒烟：渲染、按钮状态、补起终点写回（不点生成） |
 
 联网部分（Google/OSRM/真实出图）靠手动跑一次 `generate_maps.py samples/big_island_7days.docx` 验证。
