@@ -5,4 +5,4 @@ output_free_stack/
 test_output.png
 .pytest_cache/
 .aider*
-.tmp/
+.tmp/.DS_Store

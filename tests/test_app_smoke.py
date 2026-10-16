@@ -40,10 +40,11 @@ def input_by_label(app, label):
 def test_补起终点按钮把酒店写回行程框(app):
     app.text_area[0].set_value(ITINERARY)
     input_by_label(app, "每天起点").set_value("Wyndham Kona")
-    input_by_label(app, "每天终点").set_value("Wyndham Kona")
+    input_by_label(app, "每天终点").set_value("Wyndham Kona").run()   # 按钮可用状态要在下一轮 run 才更新
     [b for b in app.button if "补到每天首尾" in b.label][0].click().run()
 
     assert not app.exception
-    text = app.text_area[0].value
-    assert text.splitlines()[1] == "Wyndham Kona"          # Day 1 首部补上了
-    assert text.strip().splitlines()[-1] == "Wyndham Kona"  # Day 2 末尾补上了
+    lines = app.text_area[0].value.strip().splitlines()
+    assert lines[1] == "Kona International Airport"       # Day 1 从机场出发，首部不补酒店
+    assert lines[lines.index("# Day 2 出海") + 1] == "Wyndham Kona"  # Day 2 首部补上了
+    assert lines[-1] == "Wyndham Kona"                      # Day 2 末尾补上了
