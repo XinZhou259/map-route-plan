@@ -70,3 +70,15 @@ def test_优化时遇到空值不会炸():
     order, cost = core.solve_order(matrix, 3, mode="fixed_both", start_idx=0, end_idx=2)
     assert order == [0, 1, 2]
     assert cost == 2
+
+
+def test_有点完全不可达时仍然给出顺序():
+    matrix = [
+        [0, 1, None, 2],
+        [1, 0, None, 1],
+        [None, None, 0, None],
+        [2, 1, None, 0],
+    ]
+    order, _ = core.solve_order(matrix, 4, mode="loop", start_idx=0)
+    assert order[0] == 0 and order[-1] == 0
+    assert sorted(order[1:-1]) == [1, 2, 3]

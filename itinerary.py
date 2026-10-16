@@ -97,6 +97,10 @@ class Itinerary:
                          unparsed=list(_as_list(self.unparsed)))
 
 
+def _is_airport(name):
+    return "airport" in name.lower() or "机场" in name
+
+
 def apply_defaults(itinerary, start=None, end=None, region_hint=""):
     """
     生成前的统一加工：
@@ -116,9 +120,11 @@ def apply_defaults(itinerary, start=None, end=None, region_hint=""):
     days = []
     for day in itinerary.cleaned().days:
         stops = list(_as_list(day.stops))
-        if start and stops[0] != start:
+        # 抵达日从机场出发、离开日在机场结束，不应再补酒店
+        if start and stops[0] != start and not _is_airport(stops[0]):
             stops.insert(0, start)
-        if end and stops[-1] != end:
+        departs = len(stops) > 1 and _is_airport(stops[-1])
+        if end and stops[-1] != end and not departs:
             stops.append(end)
         days.append(DayPlan(label=day.label, stops=[with_hint(s) for s in stops]))
 

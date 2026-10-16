@@ -17,7 +17,7 @@ def make_itinerary(days):
 
 
 def fake_core(monkeypatch, calls=None):
-    def geocode(name, viewbox=None):
+    def geocode(name, viewbox=None, restrict=False):
         if calls is not None:
             calls.append(name)
         coord = COORDS.get(name)
@@ -26,7 +26,8 @@ def fake_core(monkeypatch, calls=None):
         return coord[0], coord[1], name
 
     def get_route_geometry(coords):
-        return [(lat, lon) for lat, lon in coords], 1000.0 * len(coords), 60.0 * len(coords)
+        return ([(lat, lon) for lat, lon in coords], 1000.0 * len(coords), 60.0 * len(coords),
+                [(1000.0, 60.0)] * (len(coords) - 1))
 
     def render_map(stops, route_points, out_path, **kwargs):
         with open(out_path, "w", encoding="utf-8") as f:
@@ -49,6 +50,15 @@ def test_每天各出一张图(monkeypatch, tmp_path):
     assert results[0].image_path.endswith("day1.png")
     assert results[1].image_path.endswith("day2.png")
     assert [s["name"] for s in results[1].stops] == ["Hotel", "B", "Hotel"]
+
+
+def test_每段车程挂在到达的那一站上(monkeypatch, tmp_path):
+    fake_core(monkeypatch)
+    r = trip_maps.generate_day_maps(
+        make_itinerary([("Day 1", ["Hotel", "A", "B"])]), str(tmp_path))[0]
+    assert len(r.legs) == 2
+    assert "leg_duration_s" not in r.stops[0]
+    assert [s["leg_duration_s"] for s in r.stops[1:]] == [60.0, 60.0]
 
 
 def test_默认按文档顺序不重排(monkeypatch, tmp_path):
@@ -98,6 +108,8 @@ def test_osrm_no_route时改用直线降级(monkeypatch, tmp_path):
     assert results[0].ok
     assert results[0].note
     assert captured["route_points"] == [COORDS["Hotel"], COORDS["A"], COORDS["B"]]
+    assert len(results[0].legs) == 2
+    assert results[0].distance_m == sum(l["distance_m"] for l in results[0].legs)
 
 
 def test_重复地名只查一次(monkeypatch, tmp_path):
@@ -176,6 +188,44 @@ def test_汇总只统计成功的天():
     ]
     assert trip_maps.summarize(results) == {
         "days": 2, "ok": 1, "failed": 1, "total_distance_m": 1000, "total_duration_s": 600}
+
+
+def test_搜到远处同名地点时在行程附近重搜(monkeypatch, tmp_path):
+    fake_core(monkeypatch)
+    calls = []
+
+    def geocode(name, viewbox=None, restrict=False):
+        calls.append((name, viewbox))
+        if name == "Rainbow Falls":
+            return (19.72, -155.11, name) if restrict else (48.5, -121.4, name)  # 只有限定区域才搜到夏威夷
+        lat, lon = COORDS[name]
+        return lat, lon, name
+
+    monkeypatch.setattr(core, "geocode", geocode)
+    r = trip_maps.generate_day_maps(
+        make_itinerary([("Day 1", ["Hotel", "A", "Rainbow Falls", "B"])]), str(tmp_path))[0]
+    assert r.stops[2]["lat"] == 19.72
+    assert sum(1 for n, box in calls if box) == 1   # 只有离群的那个重搜
+
+
+def test_远处的唯一地点重搜后不更近就保留原结果(monkeypatch):
+    def geocode(name, viewbox=None, restrict=False):
+        if name == "Far":
+            return 40.0, -100.0, name
+        lat, lon = COORDS[name]
+        return lat, lon, name
+
+    monkeypatch.setattr(core, "geocode", geocode)
+    cache = trip_maps.PlaceCache()
+    cache.fix_outliers(["Hotel", "A", "B", "Far"])
+    assert cache.get("Far")["lat"] == 40.0
+
+
+def test_查不到的地点只查一次(monkeypatch, tmp_path):
+    calls = []
+    fake_core(monkeypatch, calls)
+    trip_maps.generate_day_maps(make_itinerary([("Day 1", ["Hotel", "Bad"])]), str(tmp_path))
+    assert calls.count("Bad") == 1
 
 
 def test_显示名去掉地区提示():

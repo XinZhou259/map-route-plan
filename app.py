@@ -141,13 +141,6 @@ if st.button("③ 生成全部路线图", type="primary", disabled=not parsed_it
 results = st.session_state["results"]
 if results:
     try:
-        st.subheader("④ 结果")
-        summary = trip_maps.summarize(results)
-        c1, c2, c3 = st.columns(3)
-        c1.metric("成功天数", f"{summary['ok']} / {summary['days']}")
-        c2.metric("总驾车距离", core.format_distance(summary["total_distance_m"]))
-        c3.metric("总驾车时长", core.format_duration(summary["total_duration_s"]))
-
         ok_results = [r for r in results if r.ok]
         if ok_results:
             buffer = io.BytesIO()
@@ -187,9 +180,13 @@ if results:
                     st.metric("时长", core.format_duration(r.duration_s))
                     if r.note:
                         st.warning(r.note)
-                    st.write("**访问顺序：**")
-                    for s in r.stops:
-                        st.write(f"{s['order']}. {s['name']}")
+                    st.write("**访问顺序和每段车程：**")
+                    lines = [f"**{r.stops[0]['order']}. {r.stops[0]['name']}**"]
+                    for s in r.stops[1:]:
+                        lines.append(f"&nbsp;&nbsp;↓ 约 {core.format_duration(s.get('leg_duration_s', 0))}"
+                                     f" · {core.format_distance(s.get('leg_distance_m', 0))}")
+                        lines.append(f"**{s['order']}. {s['name']}**")
+                    st.markdown("  \n".join(lines))
                     with open(r.image_path, "rb") as f:
                         st.download_button("下载这张图 (PNG)", f, file_name=f"day{r.index}.png",
                                            mime="image/png", key=f"dl{r.index}")

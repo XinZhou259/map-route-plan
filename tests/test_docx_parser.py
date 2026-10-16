@@ -101,6 +101,48 @@ def test_导航搜索词只取该段():
     assert all("早餐" not in u for u in result.unparsed)
 
 
+def test_导航清单遇到时间安排就收尾():
+    lines = [
+        "Day 2",
+        "导航搜索词 / Google Maps Search：",
+        "• KTA Super Stores - Kailua-Kona (Palani Rd店，超市首选)",
+        "• Anaehoomalu Bay / A-Bay (下午海滩)",
+        "方案 A（原方案）：Hale Cocoa 咖啡巧克力农场 + 避难所",
+        "08:30 步行前往 Journey Cafe 吃早餐。",
+        "采购面包、鸡蛋",
+        "地址：78-6772 Makenawai Street, Kailua-Kona, HI 96740",
+    ]
+    result = docx_parser.parse_lines(lines)
+    assert result.days[0].stops == ["KTA Super Stores - Kailua-Kona", "Anaehoomalu Bay / A-Bay"]
+
+
+def test_中文叙述里优先取括号中的英文原名():
+    assert docx_parser.extract_places(
+        "22:00 左右 抵达科纳国际机场 (Kona International Airport - KOA)。") == [
+        "Kona International Airport - KOA"]
+    assert docx_parser.extract_places(
+        "参观胡里海王宫 (Hulihe'e Palace) 与莫库阿伊卡瓦教堂 (Mokuaikaua Church)。") == [
+        "Hulihe'e Palace", "Mokuaikaua Church"]
+
+
+def test_冒号结尾的小标题不当成地点():
+    assert docx_parser.extract_places("行程 / Itinerary：") == []
+
+
+def test_中英混排里的噪声英文词不当成地点():
+    assert docx_parser.extract_places("前往机场 Budget 租车柜台提车。") == []
+
+
+def test_解析带导航清单的夏威夷docx():
+    path = os.path.join(SAMPLE_DIR, "夏威夷大岛_7天6晚_修改版_Day5双方案.docx")
+    result = docx_parser.parse_document(path)
+    assert len(result.days) == 7
+    assert result.days[0].stops == ["Kona International Airport - KOA"]
+    assert result.days[1].stops[-1] == "Puako Petroglyph Archaeological Preserve"
+    assert len(result.days[1].stops) == 7
+    assert result.days[6].stops[-1] == "Kona International Airport"
+
+
 @pytest.mark.parametrize("line", [
     "备注：来回车程较长，早点出发",
     "Tips: bring sunscreen and water",

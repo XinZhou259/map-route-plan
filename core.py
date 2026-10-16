@@ -61,8 +61,9 @@ def _request_error(service, exc):
     )
 
 
-def geocode(query, viewbox=None):
-    """viewbox: (min_lon, min_lat, max_lon, max_lat)，用来把搜索结果限定在某个区域内"""
+def geocode(query, viewbox=None, restrict=False):
+    """viewbox: (min_lon, min_lat, max_lon, max_lat)，搜索结果偏向这个区域；
+    restrict=True 时只接受区域内的结果（同名地点很多时偏向不够用）"""
     _require_api_key()
     headers = {
         "Content-Type": "application/json",
@@ -74,7 +75,7 @@ def geocode(query, viewbox=None):
         body = {"textQuery": candidate}
         if viewbox:
             min_lon, min_lat, max_lon, max_lat = viewbox
-            body["locationBias"] = {
+            body["locationRestriction" if restrict else "locationBias"] = {
                 "rectangle": {
                     "low": {"latitude": min_lat, "longitude": min_lon},
                     "high": {"latitude": max_lat, "longitude": max_lon},
@@ -156,13 +157,14 @@ def _path_cost(matrix, order):
     return sum(_edge_cost(matrix[order[i]][order[i + 1]]) for i in range(len(order) - 1))
 
 
+UNREACHABLE_COST = 1e9  # 有限的大数而不是 inf：否则一条不可达边会让所有排列都等于 inf，选不出解
+
+
 def _edge_cost(value):
-    """把 OSRM 表里可能出现的空值当成不可达，避免优化阶段直接炸掉。"""
-    if value is None:
-        return float("inf")
+    """OSRM 表里的空值（驾车不可达）按极大代价处理。"""
     if isinstance(value, (int, float)):
         return float(value)
-    return float("inf")
+    return UNREACHABLE_COST
 
 
 def _solve_exact(matrix, n, mode, start_idx, end_idx):
@@ -256,7 +258,8 @@ def solve_order(matrix, n, mode, start_idx=None, end_idx=None):
 
 
 def get_route_geometry(coords_in_order):
-    """coords_in_order: [(lat, lon), ...] 已排好顺序 -> (polyline点列表, 总距离米, 总时长秒)"""
+    """coords_in_order: [(lat, lon), ...] 已排好顺序
+    -> (polyline点列表, 总距离米, 总时长秒, 每段 [(距离米, 时长秒), ...])"""
     coord_str = ";".join(f"{lon},{lat}" for lat, lon in coords_in_order)
     url = OSRM_ROUTE_URL.format(coord_str)
     try:
@@ -270,7 +273,9 @@ def get_route_geometry(coords_in_order):
     route = data["routes"][0]
     geometry = route["geometry"]["coordinates"]
     points = [(lat, lon) for lon, lat in geometry]
-    return points, float(route["distance"] or 0.0), float(route["duration"] or 0.0)
+    legs = [(float(leg.get("distance") or 0.0), float(leg.get("duration") or 0.0))
+            for leg in route.get("legs", [])]
+    return points, float(route["distance"] or 0.0), float(route["duration"] or 0.0), legs
 
 
 def _cluster_by_pixel_distance(points, radius):
@@ -404,6 +409,36 @@ def _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat
     return Image.open(BytesIO(resp.content)).convert("RGB")
 
 
+# 需要能显示中文：按 macOS / Windows / Linux 常见字体依次尝试
+_FONT_CANDIDATES = [
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/PingFang.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+    "/Library/Fonts/Arial Unicode.ttf",
+    "msyh.ttc",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc",
+]
+_BOLD_FONT_CANDIDATES = [
+    "/System/Library/Fonts/STHeiti Medium.ttc",
+    "/System/Library/Fonts/Supplemental/Arial Bold.ttf",
+    "msyhbd.ttc",
+    "arialbd.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc",
+]
+
+
+def _load_font(size, bold=False):
+    candidates = (_BOLD_FONT_CANDIDATES + _FONT_CANDIDATES) if bold else _FONT_CANDIDATES
+    for path in candidates:
+        try:
+            return ImageFont.truetype(path, size)
+        except OSError:
+            continue
+    return ImageFont.load_default(size)
+
+
 def render_map(stops, route_points, out_path, width=1200, height=900, title=None):
     """
     stops: [{"lat":, "lon":, "name":, "order": 1..n}, ...]（已按顺序排好）
@@ -441,14 +476,9 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
     image = _fetch_google_static_map(css_width, css_height, scale, zoom, lon_center, lat_center, route_points)
     draw = ImageDraw.Draw(image)
 
-    try:
-        num_font = ImageFont.truetype("arialbd.ttf", 20)
-        label_font = ImageFont.truetype("msyh.ttc", 20)
-        name_font = ImageFont.truetype("msyh.ttc", 16)
-    except OSError:
-        num_font = ImageFont.load_default()
-        label_font = num_font
-        name_font = num_font
+    num_font = _load_font(20, bold=True)
+    label_font = _load_font(22)
+    name_font = _load_font(17)
 
     marker_d = 32  # 圆圈直径
     marker_r = marker_d / 2
@@ -525,16 +555,23 @@ def render_map(stops, route_points, out_path, width=1200, height=900, title=None
     if title:
         draw.text((20, 15), title, fill="black", font=label_font)
 
-    # 图片底部加编号对照表（图上圆圈只放数字，具体地名列在这里，方便打印后对照）
-    legend_lines = [f"{s['order']}. {s['name']}" for s in stops]
-    legend_h = 30 + 26 * len(legend_lines)
+    # 图片底部加编号对照表（图上圆圈只放数字，具体地名列在这里，方便打印后对照），
+    # 每一站后面附上从上一站过来的车程
+    legend_lines = []
+    for s in stops:
+        line = f"{s['order']}. {s['name']}"
+        if "leg_duration_s" in s:
+            line += (f"   （从上一站车程约 {format_duration(s['leg_duration_s'])}"
+                     f" · {format_distance(s.get('leg_distance_m', 0))}）")
+        legend_lines.append(line)
+    legend_h = 30 + 30 * len(legend_lines)
     final = Image.new("RGB", (width, height + legend_h), "white")
     final.paste(image, (0, 0))
     ldraw = ImageDraw.Draw(final)
     y = height + 15
     for line in legend_lines:
         ldraw.text((20, y), line, fill="black", font=label_font)
-        y += 26
+        y += 30
 
     final.save(out_path)
     return out_path

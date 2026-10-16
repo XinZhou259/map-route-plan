@@ -33,6 +33,15 @@ def test_补默认起终点():
     assert result.days[0].stops == ["Hotel", "A", "B", "Hotel"]
 
 
+def test_机场旁边不补酒店():
+    result = itin.apply_defaults(make([
+        ("Day 1", ["Kona International Airport"]),
+        ("Day 7", ["Beach", "Kona International Airport"]),
+    ]), start="Hotel", end="Hotel")
+    assert result.days[0].stops == ["Kona International Airport", "Hotel"]
+    assert result.days[1].stops == ["Hotel", "Beach", "Kona International Airport"]
+
+
 def test_已经是默认起终点时不重复补():
     result = itin.apply_defaults(make([("Day 1", ["Hotel", "A", "Hotel"])]),
                                  start="Hotel", end="Hotel")

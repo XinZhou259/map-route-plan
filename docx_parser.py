@@ -40,6 +40,7 @@ PAREN = re.compile(r"[（(][^（()）]*[)）]")
 
 LATIN_PHRASE = re.compile(r"[A-Za-z][A-Za-z0-9'’.\-]*(?:[ ,]+[A-Za-z0-9'’.\-]+)*")
 CJK = re.compile(r"[㐀-鿿぀-ヿ]")
+CJK_LABEL = re.compile(r"^[^:：]*[㐀-鿿][^:：]*[:：]")  # "方案 A：..." / "地址：..."
 
 # 这些开头的行是说明性文字，不是地点
 NOISE_PREFIXES = ("备注", "注意", "提示", "小贴士", "预算", "花费", "费用", "天气", "打包",
@@ -161,7 +162,8 @@ def parse_lines(lines):
             continue
 
         if nav_mode:
-            if _is_section_header(line):
+            # 导航清单后面紧跟的就是叙述性的时间安排，遇到它就收尾，不能一路吞到下一天
+            if _is_section_header(line) or _is_narrative(line):
                 nav_mode = False
                 continue
             nav_lines.append(line)
@@ -187,6 +189,18 @@ def _is_section_header(line):
     return any(head.startswith(prefix) for prefix in SECTION_HEADERS)
 
 
+def _is_narrative(line):
+    """带时间点、或括号外是长句的中文行：是当天的安排描述，不是导航清单里的地名"""
+    text = BULLET_PREFIX.sub("", line).strip()
+    if TIME_PREFIX.match(text):
+        return True
+    outside = PAREN.sub("", text)
+    if CJK_LABEL.match(outside):
+        return True
+    cjk_count = len(CJK.findall(outside))
+    return "。" in outside or cjk_count > MAX_CJK_PLACE_LEN
+
+
 def _nav_payload(line):
     parts = re.split(r"[:：]", line, maxsplit=1)
     if len(parts) == 2:
@@ -198,14 +212,36 @@ def extract_places(line):
     """把一行文字拆成 0..n 个地点名"""
     places = []
     for fragment in FRAGMENT_SEP.split(line):
+        paren_names = _paren_names(fragment)
+        if paren_names:
+            places.extend(paren_names)
+            continue
         place = _extract_place(fragment)
         if place:
             places.append(place)
     return places
 
 
+def _paren_names(fragment):
+    """中文叙述里括号标注的英文原名（"参观胡里海王宫 (Hulihe'e Palace)"）就是最准的搜索词"""
+    text = _strip_prefixes(fragment)
+    if not _has_cjk(PAREN.sub("", text)):
+        return []
+    names = []
+    for inner in PAREN.findall(text):
+        inner = inner[1:-1]
+        if _has_cjk(inner):
+            continue
+        name = inner.strip(" \t,.;-—–")
+        if _looks_like_name(name) and not _is_noise(name):
+            names.append(name)
+    return names
+
+
 def _extract_place(fragment):
     text = _strip_prefixes(fragment)
+    if text.rstrip().endswith((":", "：")):
+        return None
     text = PAREN.sub("", text)
     text = text.strip(" \t,.;，。；、-—–")
     if not text:
@@ -223,14 +259,15 @@ def _extract_place(fragment):
 
     # 中英混排（"早餐 Alii Drive"）：只取里面的英文专名，中文动词/说明不要带进搜索词；
     # 取不到英文再看整行是否像个中文地名
-    candidates = [c for c in LATIN_PHRASE.findall(text) if _looks_like_name(c)]
+    candidates = [c for c in LATIN_PHRASE.findall(text)
+                  if _looks_like_name(c) and not _is_noise(c)]
     if candidates:
         return max(candidates, key=len).strip(" ,.-")
 
     if _looks_like_activity(text):
         return None
 
-    if len(text) <= MAX_CJK_PLACE_LEN and not text.endswith("。"):
+    if len(text) <= MAX_CJK_PLACE_LEN and "。" not in fragment:
         return text
     return None
 

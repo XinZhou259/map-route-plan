@@ -6,6 +6,7 @@
 其余天照常出图。
 """
 import os
+import statistics
 from dataclasses import dataclass, field
 
 import core
@@ -19,6 +20,7 @@ class DayResult:
     image_path: str = ""
     distance_m: float = 0.0
     duration_s: float = 0.0
+    legs: list = field(default_factory=list)       # 第 i 段 = stops[i] -> stops[i+1]：{"distance_m", "duration_s"}
     error: str = ""
     note: str = ""
 
@@ -27,18 +29,55 @@ class DayResult:
         return not self.error
 
 
+OUTLIER_KM = 300          # 离整趟行程中心超过这个距离的地点，怀疑是搜到了同名的别处
+NEAR_BOX_DEG = 1.5        # 重新搜索时偏向的范围（行程中心 ± 这么多度）
+
+
 class PlaceCache:
     """同一个地名在多天里反复出现（酒店、机场），缓存一下省接口调用"""
 
     def __init__(self, viewbox=None):
         self.viewbox = viewbox
         self._cache = {}
+        self._errors = {}
 
     def get(self, name):
+        if name in self._errors:
+            raise self._errors[name]
         if name not in self._cache:
-            lat, lon, display = core.geocode(name, viewbox=self.viewbox)
+            try:
+                lat, lon, display = core.geocode(name, viewbox=self.viewbox)
+            except core.RouteError as e:
+                self._errors[name] = e
+                raise
             self._cache[name] = {"lat": lat, "lon": lon, "display_name": display}
         return self._cache[name]
+
+    def fix_outliers(self, names):
+        """同名地点（"Rainbow Falls" 夏威夷和华盛顿州都有）可能被搜到别处：先把全部地点查一遍，
+        离行程中心太远的在中心附近重搜，结果更近才替换（真在远处的唯一地点不受影响）"""
+        found = {}
+        for name in dict.fromkeys(names):
+            try:
+                found[name] = self.get(name)
+            except core.RouteError:
+                pass
+        if len(found) < 3:
+            return
+        lat_c = statistics.median(p["lat"] for p in found.values())
+        lon_c = statistics.median(p["lon"] for p in found.values())
+        box = (lon_c - NEAR_BOX_DEG, lat_c - NEAR_BOX_DEG, lon_c + NEAR_BOX_DEG, lat_c + NEAR_BOX_DEG)
+
+        for name, p in found.items():
+            old_m = _haversine_distance(p["lat"], p["lon"], lat_c, lon_c)
+            if old_m <= OUTLIER_KM * 1000:
+                continue
+            try:
+                lat, lon, display = core.geocode(name, viewbox=box, restrict=True)
+            except core.RouteError:
+                continue
+            if _haversine_distance(lat, lon, lat_c, lon_c) < old_m:
+                self._cache[name] = {"lat": lat, "lon": lon, "display_name": display}
 
 
 def short_name(name):
@@ -54,6 +93,7 @@ def generate_day_maps(itinerary, out_dir, optimize=False, viewbox=None,
     """
     os.makedirs(out_dir, exist_ok=True)
     cache = cache or PlaceCache(viewbox=viewbox)
+    cache.fix_outliers([name for day in itinerary.days for name in day.stops])
     results = []
     total = len(itinerary.days)
 
@@ -86,12 +126,16 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
             names, coords = _optimize(names, coords)
 
         try:
-            route_points, dist_m, dur_s = core.get_route_geometry(coords)
+            route_points, dist_m, dur_s, legs = core.get_route_geometry(coords)
         except core.RouteError as e:
             if _is_no_route_error(str(e)):
                 route_points = coords
-                dist_m = _haversine_path_distance(coords)
-                dur_s = _estimate_drive_duration(dist_m)
+                legs = []
+                for a, b in zip(coords, coords[1:]):
+                    leg_m = _haversine_distance(a[0], a[1], b[0], b[1])
+                    legs.append((leg_m, _estimate_drive_duration(leg_m)))
+                dist_m = sum(m for m, _ in legs)
+                dur_s = sum(s for _, s in legs)
                 result.note = "OSRM 没有可驾车路线，已改用直线段绘图和估算距离/时长"
             else:
                 raise
@@ -106,6 +150,10 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
         {"lat": coords[i][0], "lon": coords[i][1], "name": short_name(names[i]), "order": i + 1}
         for i in range(len(coords))
     ]
+    result.legs = [{"distance_m": m, "duration_s": s} for m, s in legs]
+    for stop, leg in zip(result.stops[1:], result.legs):
+        stop["leg_distance_m"] = leg["distance_m"]
+        stop["leg_duration_s"] = leg["duration_s"]
     result.image_path = os.path.join(out_dir, f"day{index}.png")
     result.distance_m = dist_m
     result.duration_s = dur_s
@@ -116,14 +164,6 @@ def _generate_one_day(index, day, out_dir, optimize, cache):
 def _is_no_route_error(message):
     lowered = (message or "").lower()
     return "noroute" in lowered or "impossible route between points" in lowered
-
-
-def _haversine_path_distance(coords):
-    """按相邻点直线距离估算总路程，作为 OSRM 无路可走时的降级方案。"""
-    total = 0.0
-    for (lat1, lon1), (lat2, lon2) in zip(coords, coords[1:]):
-        total += _haversine_distance(lat1, lon1, lat2, lon2)
-    return total
 
 
 def _estimate_drive_duration(distance_m, kmh=40.0):
