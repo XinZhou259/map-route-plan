@@ -29,6 +29,9 @@ GOOGLE_MAPS_API_KEY=你的key
 
 需要在 Google Cloud 控制台开启 **Places API (New)** 和 **Maps Static API**。
 
+请求默认走系统代理（`HTTPS_PROXY` 等环境变量）。如果这些变量指向一个不可用的代理，在 `.env` 里加一行
+`IGNORE_SYSTEM_PROXY=1` 改为直连。
+
 启动页面：**双击 `run_app.bat`**（或 `.venv\Scripts\python.exe -m streamlit run app.py`），浏览器会自动打开。
 
 命令行方式：

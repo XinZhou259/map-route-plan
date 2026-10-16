@@ -108,7 +108,6 @@ if parsed_itinerary.days:
 
 if st.button("③ 生成全部路线图", type="primary", disabled=not parsed_itinerary.days):
     lodging = (fill_start or st.session_state.get("default_lodging", "")).strip()
-    route_optimize = optimize or bool(lodging or fill_start or fill_end)
     final = itin.apply_defaults(
         parsed_itinerary,
         start=fill_start or lodging,
@@ -121,8 +120,10 @@ if st.button("③ 生成全部路线图", type="primary", disabled=not parsed_it
         progress.progress((done - 1) / total, text=f"正在生成 {label}（{done}/{total}）...")
 
     try:
-        results = trip_maps.generate_day_maps(final, OUT_DIR, optimize=route_optimize,
-                                              progress_cb=on_progress)
+        # 同一个页面会话里反复生成（改了几个地点再点一次）时，查过的地点不再花接口额度
+        cache = st.session_state.setdefault("place_cache", trip_maps.PlaceCache())
+        results = trip_maps.generate_day_maps(final, OUT_DIR, optimize=optimize,
+                                              cache=cache, progress_cb=on_progress)
     except core.RouteError as e:
         progress.empty()
         st.error(f"生成失败：{e}")

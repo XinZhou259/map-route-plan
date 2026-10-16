@@ -23,10 +23,20 @@ load_dotenv()
 
 GOOGLE_MAPS_API_KEY = os.environ.get("GOOGLE_MAPS_API_KEY", "")
 
-# The workspace has proxy environment variables set, but they point at a dead local proxy.
-# Ignore inherited proxy settings for Google/OSRM calls so the app can connect directly.
-HTTP = requests.Session()
-HTTP.trust_env = False
+# 默认沿用系统代理（HTTP(S)_PROXY）；只有代理环境变量指向一个不可用的代理时，
+# 才在 .env 里设 IGNORE_SYSTEM_PROXY=1 改成直连
+def _ignore_system_proxy():
+    return os.environ.get("IGNORE_SYSTEM_PROXY", "").strip().lower() in ("1", "true", "yes")
+
+
+def _make_session():
+    session = requests.Session()
+    session.trust_env = not _ignore_system_proxy()
+    return session
+
+
+IGNORE_SYSTEM_PROXY = _ignore_system_proxy()
+HTTP = _make_session()
 
 PLACES_SEARCH_URL = "https://places.googleapis.com/v1/places:searchText"
 STATIC_MAP_URL = "https://maps.googleapis.com/maps/api/staticmap"
@@ -55,10 +65,11 @@ def _request_error(service, exc):
         if body:
             detail = f"{detail}: {body}"
         return RouteError(f"{service} 请求失败：{detail}")
-    return RouteError(
-        f"{service} 请求失败：{exc}. 当前环境可能设置了不可用的代理；"
-        "已尝试直接连接 Google/OSRM。"
-    )
+    if IGNORE_SYSTEM_PROXY:
+        hint = "当前设置了 IGNORE_SYSTEM_PROXY，已绕过系统代理直连；如果网络必须走代理，去掉这个设置。"
+    else:
+        hint = "如果系统代理环境变量指向一个不可用的代理，可以在 .env 里设 IGNORE_SYSTEM_PROXY=1 改为直连。"
+    return RouteError(f"{service} 请求失败：{exc}. {hint}")
 
 
 def geocode(query, viewbox=None, restrict=False):

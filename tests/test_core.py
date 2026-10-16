@@ -82,3 +82,13 @@ def test_有点完全不可达时仍然给出顺序():
     order, _ = core.solve_order(matrix, 4, mode="loop", start_idx=0)
     assert order[0] == 0 and order[-1] == 0
     assert sorted(order[1:-1]) == [1, 2, 3]
+
+
+def test_默认沿用系统代理(monkeypatch):
+    monkeypatch.delenv("IGNORE_SYSTEM_PROXY", raising=False)
+    assert core._make_session().trust_env
+
+
+def test_设了IGNORE_SYSTEM_PROXY才绕过系统代理(monkeypatch):
+    monkeypatch.setenv("IGNORE_SYSTEM_PROXY", "1")
+    assert not core._make_session().trust_env

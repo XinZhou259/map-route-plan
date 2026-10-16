@@ -228,5 +228,16 @@ def test_查不到的地点只查一次(monkeypatch, tmp_path):
     assert calls.count("Bad") == 1
 
 
+def test_跨多次生成复用缓存但重试查不到的地点(monkeypatch, tmp_path):
+    calls = []
+    fake_core(monkeypatch, calls)
+    cache = trip_maps.PlaceCache()
+    plan = make_itinerary([("Day 1", ["Hotel", "A", "Bad"])])
+    trip_maps.generate_day_maps(plan, str(tmp_path), cache=cache)
+    trip_maps.generate_day_maps(plan, str(tmp_path), cache=cache)
+    assert calls.count("Hotel") == 1   # 查到的不再花接口额度
+    assert calls.count("Bad") == 2     # 查不到的下次生成重试（可能只是网络抖动）
+
+
 def test_显示名去掉地区提示():
     assert trip_maps.short_name("Hilo Farmers Market, Hawaii") == "Hilo Farmers Market"

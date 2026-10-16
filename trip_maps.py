@@ -34,12 +34,17 @@ NEAR_BOX_DEG = 1.5        # 重新搜索时偏向的范围（行程中心 ± 这
 
 
 class PlaceCache:
-    """同一个地名在多天里反复出现（酒店、机场），缓存一下省接口调用"""
+    """同一个地名在多天里反复出现（酒店、机场），缓存一下省接口调用。
+    页面会把它放进 session 跨多次生成复用：查到的结果一直留着，查不到的只在本次生成内记住
+    （可能只是网络抖动），下次生成会重试。"""
 
     def __init__(self, viewbox=None):
         self.viewbox = viewbox
         self._cache = {}
         self._errors = {}
+
+    def forget_errors(self):
+        self._errors.clear()
 
     def get(self, name):
         if name in self._errors:
@@ -93,6 +98,7 @@ def generate_day_maps(itinerary, out_dir, optimize=False, viewbox=None,
     """
     os.makedirs(out_dir, exist_ok=True)
     cache = cache or PlaceCache(viewbox=viewbox)
+    cache.forget_errors()
     cache.fix_outliers([name for day in itinerary.days for name in day.stops])
     results = []
     total = len(itinerary.days)
