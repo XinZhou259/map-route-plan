@@ -7,3 +7,4 @@ test_output.png
 .aider*
 .tmp/
 .DS_Store
+samples/
