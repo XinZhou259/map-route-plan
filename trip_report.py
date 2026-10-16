@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
 """
 把生成结果导出成一份可打印的 Word 文档，排版和页面"总览"一致，每天一页：
-标题（第几天 + 从哪到哪）→ 路线图 → 每站名称和从上一站过来的车程。
+标题（第几天 + 从哪到哪）→ 路线图 → 按行驶顺序一站一行，站与站之间标车程。
 
 只读已经生成好的图片和 DayResult，不调用任何外部服务。
 """
 import io
 
 from docx import Document
-from docx.shared import Inches, Pt
+from docx.shared import Inches, Pt, RGBColor
 from PIL import Image
 
 import core
@@ -16,7 +16,7 @@ import trip_maps
 
 IMAGE_WIDTH_IN = 6.8
 MARGIN_IN = 0.6
-COLUMN_WIDTHS_IN = (0.4, 3.9, 1.5, 1.2)   # 序号 / 地点 / 车程 / 距离，合计不超过图片宽度
+LEG_COLOR = RGBColor(0x55, 0x55, 0x55)
 
 
 def route_line(stops):
@@ -62,35 +62,30 @@ def _add_day(doc, r):
     if r.note:
         doc.add_paragraph(f"注意：{r.note}")
 
-    table = doc.add_table(rows=1, cols=4)
-    table.style = "Light Grid Accent 1"
-    for cell, text in zip(table.rows[0].cells, ("#", "地点", "从上一站车程", "距离")):
-        cell.text = text
+    # 和页面上每天 tab 里的写法一致：按实际行驶顺序一站一行，两站之间一行"↓ 车程 · 距离"
     for s in r.stops:
-        row = table.add_row().cells
-        row[0].text = str(s["order"])
-        row[1].text = s["name"]
         if "leg_duration_s" in s:
-            row[2].text = "约 " + core.format_duration(s["leg_duration_s"])
-            row[3].text = core.format_distance(s.get("leg_distance_m", 0))
-        else:
-            row[2].text = "出发"
-    total = table.add_row().cells
-    total[1].text = "全天合计"
-    total[2].text = "约 " + core.format_duration(r.duration_s)
-    total[3].text = core.format_distance(r.distance_m)
+            leg = _compact(doc.add_paragraph())
+            leg.paragraph_format.left_indent = Inches(0.25)
+            run = leg.add_run(f"↓ 约 {core.format_duration(s['leg_duration_s'])}"
+                              f" · {core.format_distance(s.get('leg_distance_m', 0))}")
+            run.font.color.rgb = LEG_COLOR
+        _compact(doc.add_paragraph()).add_run(f"{s['order']}. {s['name']}").bold = True
 
-    # 列宽要同时写在表格网格（LibreOffice/WPS 看这个）和每个单元格上（Word 看这个）
-    table.autofit = False
-    for column, width in zip(table.columns, COLUMN_WIDTHS_IN):
-        column.width = Inches(width)
-    for row in table.rows:
-        for cell, width in zip(row.cells, COLUMN_WIDTHS_IN):
-            cell.width = Inches(width)
+    total = doc.add_paragraph()
+    total.paragraph_format.space_before = Pt(6)
+    total.add_run(f"全天合计：约 {core.format_duration(r.duration_s)}"
+                  f" · {core.format_distance(r.distance_m)}")
+
+
+def _compact(paragraph):
+    paragraph.paragraph_format.space_before = Pt(0)
+    paragraph.paragraph_format.space_after = Pt(0)
+    return paragraph
 
 
 def _map_only(image_path):
-    """图片底部画了编号对照表，Word 里下面有表格，裁掉避免重复、也让一天正好排进一页"""
+    """图片底部画了编号对照表，Word 里下面另有逐站列表，裁掉避免重复、也让一天正好排进一页"""
     with Image.open(image_path) as img:
         if img.height > trip_maps.MAP_HEIGHT:
             img = img.crop((0, 0, img.width, trip_maps.MAP_HEIGHT))

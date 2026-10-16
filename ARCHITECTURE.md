@@ -14,7 +14,7 @@
         │        core.*                       所有外部服务调用集中在这一层
         ▼
    output/day1.png ... dayN.png  +  DayResult（距离/时长/顺序/每段车程/错误）
-        │  trip_report.build_docx()           可打印的 Word：每天一页（标题、路线图、每站车程表）
+        │  trip_report.build_docx()           可打印的 Word：每天一页（标题、路线图、逐站车程）
 ```
 
 上层入口有两个，走的是同一条链路：`app.py`（Streamlit 页面）和 `generate_maps.py`（命令行）。
@@ -88,7 +88,7 @@
 | `test_itinerary.py` | 清理规则、文本序列化往返、补起终点、地区提示拼接 |
 | `test_trip_maps.py` | 编排逻辑（外部调用全部 monkeypatch）：顺序、失败隔离、地名缓存、环线判定、汇总 |
 | `test_core.py` | 纯计算部分：折线编码、RDP 简化、标注聚簇、顺序求解、格式化、缺字检测 |
-| `test_trip_report.py` | Word 导出：标题/路线/车程表、裁掉图片底部对照表、失败的天 |
+| `test_trip_report.py` | Word 导出：标题/路线/逐站车程、裁掉图片底部对照表、失败的天 |
 | `test_app_smoke.py` | Streamlit `AppTest` 冒烟：渲染、按钮状态、补起终点写回（不点生成） |
 
 联网部分（Google/OSRM/真实出图）靠手动跑一次 `generate_maps.py samples/big_island_7days.docx` 验证。

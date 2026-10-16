@@ -38,11 +38,16 @@ def test_每天标题_路线_图_每段车程(tmp_path):
     assert "路线：Airport → Walmart → Vidanta" in texts
     assert len(doc.inline_shapes) == 1
 
-    rows = [[c.text for c in row.cells] for row in doc.tables[0].rows]
-    assert rows[1] == ["1", "Airport", "出发", ""]
-    assert rows[2] == ["2", "Walmart", "约 10分钟", "5.0 公里"]
-    assert rows[3] == ["3", "Vidanta", "约 30分钟", "25.0 公里"]
-    assert rows[-1][1:] == ["全天合计", "约 40分钟", "30.0 公里"]
+    after_route = texts[texts.index("路线：Airport → Walmart → Vidanta") + 1:]
+    assert [t for t in after_route if t] == [   # 图片段落本身没有文字
+        "1. Airport",
+        "↓ 约 10分钟 · 5.0 公里",
+        "2. Walmart",
+        "↓ 约 30分钟 · 25.0 公里",
+        "3. Vidanta",
+        "全天合计：约 40分钟 · 30.0 公里",
+    ]
+    assert not doc.tables
 
 
 def test_图片裁掉底部对照表(tmp_path):
@@ -57,4 +62,4 @@ def test_失败的天也占一页并写明原因(tmp_path):
     texts = [p.text for p in doc.paragraphs]
     assert "Day 2" in texts
     assert "这一天没有生成成功：找不到地点：Nowhere" in texts
-    assert len(doc.tables) == 1
+    assert texts[-1] == "这一天没有生成成功：找不到地点：Nowhere"
