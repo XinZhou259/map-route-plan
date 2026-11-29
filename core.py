@@ -12,6 +12,7 @@ import math
 import os
 import re
 import time
+from urllib.parse import quote_plus
 from io import BytesIO
 
 import requests
@@ -385,15 +386,17 @@ def _rdp_simplify(points, epsilon):
     return [p for p, k in zip(points, keep) if k]
 
 
-MAX_PATH_ENCODED_LEN = 12000  # 给 URL 总长（Google 上限 16384）留出足够余量
+MAX_PATH_ENCODED_LEN = 13000  # 按 URL 转义后的长度算（Google URL 总长上限 16384，留出余量给其他参数）
 
 
 def _simplify_route_for_path(route_points):
     """按需简化路线点，确保编码后的 path 参数不会把整个请求 URL 撑爆"""
+    # 折线编码里的 ? @ [ \ ] ^ ` { | } 发请求时会被转义成 %XX（3 倍长），所以长度要按转义后的算，
+    # 否则长路线（比如 Hana 公路）会因 URL 超长被 Google 拒绝（HTTP 400）
     points = route_points
     encoded = _encode_polyline(points)
     epsilon = 0.00002  # 约 2 米，先从很轻的简化开始，尽量保留原始形状
-    while len(encoded) > MAX_PATH_ENCODED_LEN and epsilon < 0.01:
+    while len(quote_plus(encoded)) > MAX_PATH_ENCODED_LEN and epsilon < 0.05:
         points = _rdp_simplify(points, epsilon)
         encoded = _encode_polyline(points)
         epsilon *= 2

@@ -104,3 +104,16 @@ def test_识别字体里缺的字():
 def test_候选字体都没有时退回自带字体(monkeypatch):
     monkeypatch.setattr(core, "_FONT_CANDIDATES", ["/no/such/font.ttf"])
     assert core._font_for("Hilo", 20) is not None
+
+
+def test_simplify_route_for_path_keeps_escaped_length_within_budget():
+    import random
+    from urllib.parse import quote_plus
+    random.seed(1)
+    lat, lon, pts = 20.9, -156.3, []
+    for _ in range(9000):
+        lat += random.uniform(-3e-4, 3e-4)
+        lon += random.uniform(0, 3e-4)
+        pts.append((lat, lon))
+    encoded = core._simplify_route_for_path(pts)
+    assert len(quote_plus(encoded)) <= core.MAX_PATH_ENCODED_LEN
