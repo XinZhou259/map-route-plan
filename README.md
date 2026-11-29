@@ -33,7 +33,7 @@ GOOGLE_MAPS_API_KEY=你的key
 请求默认走系统代理（`HTTPS_PROXY` 等环境变量）。如果这些变量指向一个不可用的代理，在 `.env` 里加一行
 `IGNORE_SYSTEM_PROXY=1` 改为直连。
 
-启动页面：**双击 `run_app.bat`**（或 `.venv\Scripts\python.exe -m streamlit run app.py`），浏览器会自动打开。
+启动页面：Windows **双击 `run_app.bat`**，macOS **双击 `run_app.command`**（或 `.venv\Scripts\python.exe -m streamlit run app.py` / `.venv/bin/python -m streamlit run app.py`），浏览器会自动打开。macOS 首次双击若被拦截，右键 → 打开。
 
 命令行方式：
 
