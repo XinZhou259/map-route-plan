@@ -91,7 +91,7 @@
 | `test_trip_report.py` | Word 导出：标题/路线/逐站车程、裁掉图片底部对照表、失败的天 |
 | `test_app_smoke.py` | Streamlit `AppTest` 冒烟：渲染、按钮状态、补起终点写回（不点生成） |
 
-联网部分（Google/OSRM/真实出图）靠手动跑一次 `generate_maps.py samples/big_island_7days.docx` 验证。
+联网部分（Google/OSRM/真实出图）靠手动跑一次 `generate_maps.py samples/big_island_7days.docx` 验证（示例文档只在本地，不入库）。
 
 ## 扩展点
 
